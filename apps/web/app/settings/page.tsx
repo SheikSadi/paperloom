@@ -1,5 +1,9 @@
 import { SettingsForm } from "@/components/SettingsForm";
+import { gateHostedPage } from "@/lib/session";
 
-export default function SettingsPage() {
+export const dynamic = "force-dynamic";
+
+export default async function SettingsPage() {
+  await gateHostedPage("/settings");
   return <SettingsForm />;
 }

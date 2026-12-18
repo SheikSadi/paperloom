@@ -14,6 +14,8 @@ from app.config import Settings
 from app.factory import build_services
 from app.papers.arxiv import ArxivError
 from app.papers.router import router as papers_router
+from app.security.identity import AuthRequired
+from app.security.middleware import InternalAuthMiddleware
 from app.security.redact import install_redaction
 from app.settings.router import router as settings_router
 
@@ -38,6 +40,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = settings
+    # Auth is added first so CORS stays outermost and answers preflight.
+    app.add_middleware(InternalAuthMiddleware, settings=settings)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list or ["http://localhost:3000"],
@@ -53,6 +57,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(AdapterNotReady)
     async def not_ready(_request, exc: AdapterNotReady) -> JSONResponse:
         return JSONResponse(status_code=501, content={"detail": str(exc)})
+
+    @app.exception_handler(AuthRequired)
+    async def auth_required(_request, _exc: AuthRequired) -> JSONResponse:
+        return JSONResponse(status_code=401, content={"detail": "Authentication required."})
 
     @app.get("/health")
     async def health() -> dict[str, object]:

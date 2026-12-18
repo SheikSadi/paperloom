@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 license = { text = "MIT" }
 dependencies = [
   "aiosqlite>=0.20.0",
+  "cryptography>=44.0.0",
   "fastapi>=0.115.6",
   "httpx>=0.28.1",
   "openai>=1.59.0",
@@ -22,6 +23,7 @@ gcp = [
   "google-cloud-kms>=3.1.0",
   "google-cloud-secret-manager>=2.21.0",
   "google-cloud-storage>=2.19.0",
+  "google-genai>=1.14.0",
 ]
 
 [dependency-groups]

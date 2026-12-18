@@ -7,6 +7,7 @@ locals {
     "secretmanager.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
+    "aiplatform.googleapis.com",
   ])
 }
 

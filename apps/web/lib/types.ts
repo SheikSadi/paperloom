@@ -48,6 +48,12 @@ export type SettingsView = {
   has_x_bearer_token: boolean;
   x_bearer_token_hint: string | null;
   billing_enabled: boolean;
+  usage: { input_tokens: number; output_tokens: number; events: number };
+};
+
+export type SessionView = {
+  storage: "local" | "gcp" | string;
+  user: { uid: string; email: string; name: string } | null;
 };
 
 export type SmokeResult = {

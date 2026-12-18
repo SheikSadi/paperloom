@@ -50,16 +50,23 @@ async def build_services(settings: Settings) -> Services:
             _closer=database.close,
         )
 
-    from app.adapters.gcp import GcpBlobCache, GcpKeyVault, GcpStore, KmsEnvelopeCipher
-    from app.billing.polar import PolarBillingLedger
+    from app.adapters.gcp import (
+        FirestoreStore,
+        FirestoreUsageLedger,
+        GcsBlobCache,
+        GoogleFirestoreBackend,
+        KmsEnvelopeCipher,
+        KmsKeyVault,
+    )
 
+    backend = GoogleFirestoreBackend(settings.gcp_project, settings.firestore_database)
     cipher = KmsEnvelopeCipher(settings.kms_key)
     return Services(
         settings=settings,
-        store=GcpStore(settings.gcp_project),
-        blobs=GcpBlobCache(settings.gcs_bucket),
-        vault=GcpKeyVault(settings.gcp_project, cipher),
-        billing=PolarBillingLedger(),
+        store=FirestoreStore(backend),
+        blobs=GcsBlobCache(settings.gcs_bucket),
+        vault=KmsKeyVault(backend, cipher),
+        billing=FirestoreUsageLedger(backend),
         billing_enabled=True,
         _closer=None,
     )

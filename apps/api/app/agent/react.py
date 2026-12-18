@@ -63,7 +63,7 @@ async def iter_react_events(
     exa_key: str | None,
     x_token: str | None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    if provider.strip().lower() == "gemini":
+    if provider.strip().lower() == "gemini" and client is None:
         yield "error", {"message": GeminiManagedProvider().refuse_message()}
         return
     if client is None:
@@ -80,6 +80,8 @@ async def iter_react_events(
     messages.append({"role": "user", "content": user_message})
 
     assistant_parts: list[str] = []
+    input_tokens = 0
+    output_tokens = 0
     for step in range(MAX_STEPS):
         text_parts: list[str] = []
         tool_acc: dict[int, dict[str, str]] = {}
@@ -92,6 +94,10 @@ async def iter_react_events(
                 temperature=0.2,
             )
             async for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    input_tokens += int(getattr(usage, "prompt_tokens", 0) or 0)
+                    output_tokens += int(getattr(usage, "completion_tokens", 0) or 0)
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
                     continue
@@ -121,6 +127,11 @@ async def iter_react_events(
                     if arguments:
                         slot["arguments"] += arguments
         except Exception:
+            if input_tokens or output_tokens:
+                yield (
+                    "usage",
+                    {"input_tokens": input_tokens, "output_tokens": output_tokens},
+                )
             yield "error", {"message": "The model request failed."}
             return
 
@@ -181,4 +192,6 @@ async def iter_react_events(
             )
 
     text = "".join(assistant_parts)
+    if input_tokens or output_tokens:
+        yield "usage", {"input_tokens": input_tokens, "output_tokens": output_tokens}
     yield "citations", {"pages": extract_citations(text)}

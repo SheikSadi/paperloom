@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { AccountMenu } from "@/components/AccountMenu";
 import { Assistant } from "@/components/Assistant";
 import { Mark } from "@/components/Mark";
 import type { PdfHandle } from "@/components/PdfViewer";
@@ -96,6 +97,7 @@ export function Reader({ paperId }: { paperId: string }) {
         <h1 className="min-w-0 flex-1 truncate font-display text-lg">
           {paper?.title ?? (loaded ? "Untitled" : "Opening…")}
         </h1>
+        <AccountMenu />
         <div className="flex rounded-full border border-line p-0.5 text-xs md:hidden">
           <button
             type="button"

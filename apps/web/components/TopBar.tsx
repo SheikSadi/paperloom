@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
+import { AccountMenu } from "@/components/AccountMenu";
 import { Mark } from "@/components/Mark";
 
 export function TopBar({ trailing }: { trailing?: ReactNode }) {
@@ -11,9 +12,10 @@ export function TopBar({ trailing }: { trailing?: ReactNode }) {
       </Link>
       <nav className="flex items-center gap-4 text-sm text-muted">
         {trailing}
-        <Link href="/settings" className="hover:text-ink">
+        <a href="/settings" className="hover:text-ink">
           Settings
-        </Link>
+        </a>
+        <AccountMenu />
       </nav>
     </header>
   );

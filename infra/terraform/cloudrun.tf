@@ -78,13 +78,26 @@ resource "google_cloud_run_v2_service" "api" {
           }
         }
       }
+      env {
+        name = "INTERNAL_AUTH_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.internal_auth.secret_id
+            version = "latest"
+          }
+        }
+      }
     }
   }
 
   depends_on = [
     google_project_service.services,
     google_secret_manager_secret_version.placeholders,
+    google_secret_manager_secret_version.internal_auth,
     google_secret_manager_secret_iam_member.api_secrets,
+    google_secret_manager_secret_iam_member.api_internal_auth,
+    google_kms_crypto_key_iam_member.api_byok,
+    google_project_iam_member.api_vertex,
   ]
 }
 
@@ -122,8 +135,51 @@ resource "google_cloud_run_v2_service" "web" {
         name  = "API_URL"
         value = google_cloud_run_v2_service.api.uri
       }
+      env {
+        name  = "STORAGE"
+        value = "gcp"
+      }
+      env {
+        name  = "AUTH_URL"
+        value = "https://${var.domain}"
+      }
+      env {
+        name = "INTERNAL_AUTH_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.internal_auth.secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "GOOGLE_CLIENT_ID"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.google_oauth_client_id.secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "GOOGLE_CLIENT_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.google_oauth_client_secret.secret_id
+            version = "latest"
+          }
+        }
+      }
     }
   }
 
-  depends_on = [google_project_service.services]
+  depends_on = [
+    google_project_service.services,
+    google_secret_manager_secret_version.internal_auth,
+    google_secret_manager_secret_version.google_oauth_client_id,
+    google_secret_manager_secret_version.google_oauth_client_secret,
+    google_secret_manager_secret_iam_member.web_internal_auth,
+    google_secret_manager_secret_iam_member.web_oauth_client_id,
+    google_secret_manager_secret_iam_member.web_oauth_client_secret,
+  ]
 }

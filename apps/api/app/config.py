@@ -19,9 +19,12 @@ class Settings(BaseSettings):
     gcp_region: str = "us-central1"
     gcs_bucket: str = ""
     kms_key: str = ""
+    firestore_database: str = "(default)"
+    internal_auth_secret: str = ""
     cors_origins: str = "http://localhost:3000"
     default_base_url: str = Field(default="https://api.openai.com/v1")
     default_model: str = "gpt-4o-mini"
+    gemini_model: str = "gemini-2.5-flash"
 
     @field_validator("storage")
     @classmethod

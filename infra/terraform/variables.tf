@@ -51,3 +51,22 @@ variable "domain" {
   type        = string
   default     = "research.ai4pbd.com"
 }
+
+variable "google_oauth_client_id" {
+  description = "Google OAuth client id for the hosted desk. Replace the placeholder before sign-in traffic."
+  type        = string
+  default     = "replace-me"
+}
+
+variable "google_oauth_client_secret" {
+  description = "Google OAuth client secret. Stored in Secret Manager; replace the placeholder before sign-in traffic."
+  type        = string
+  sensitive   = true
+  default     = "replace-me"
+}
+
+variable "firestore_vector_dimension" {
+  description = "Dimension of the Firestore vector index on papers/{id}/chunks.embedding."
+  type        = number
+  default     = 768
+}

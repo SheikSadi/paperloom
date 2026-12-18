@@ -32,3 +32,68 @@ resource "google_secret_manager_secret_version" "placeholders" {
     ignore_changes = [secret_data]
   }
 }
+
+resource "random_password" "internal_auth" {
+  length  = 48
+  special = false
+}
+
+resource "google_secret_manager_secret" "internal_auth" {
+  project   = var.project_id
+  secret_id = "paperloom-internal-auth-secret"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.services]
+}
+
+resource "google_secret_manager_secret_version" "internal_auth" {
+  secret      = google_secret_manager_secret.internal_auth.id
+  secret_data = random_password.internal_auth.result
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}
+
+resource "google_secret_manager_secret" "google_oauth_client_id" {
+  project   = var.project_id
+  secret_id = "paperloom-google-oauth-client-id"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.services]
+}
+
+resource "google_secret_manager_secret_version" "google_oauth_client_id" {
+  secret      = google_secret_manager_secret.google_oauth_client_id.id
+  secret_data = var.google_oauth_client_id
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}
+
+resource "google_secret_manager_secret" "google_oauth_client_secret" {
+  project   = var.project_id
+  secret_id = "paperloom-google-oauth-client-secret"
+
+  replication {
+    auto {}
+  }
+
+  depends_on = [google_project_service.services]
+}
+
+resource "google_secret_manager_secret_version" "google_oauth_client_secret" {
+  secret      = google_secret_manager_secret.google_oauth_client_secret.id
+  secret_data = var.google_oauth_client_secret
+
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
+}

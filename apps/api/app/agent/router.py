@@ -15,6 +15,7 @@ from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
 from app.papers.service import new_id
 from app.security.http import build_openai_client
+from app.security.identity import current_uid
 from app.security.ssrf import SSRFError
 
 logger = logging.getLogger(__name__)
@@ -59,7 +60,14 @@ async def _llm_client(services: Services):
     api_key = await services.vault.get("llm.api_key")
     exa_key = await services.vault.get("exa.api_key")
     x_token = await services.vault.get("x.bearer_token")
-    if provider == "gemini" or not api_key:
+    if provider == "gemini":
+        if services.settings.storage != "gcp":
+            return provider, model, None, exa_key, x_token
+        from app.agent.llm import managed_gemini_client
+
+        client = managed_gemini_client(services.settings, model)
+        return "gemini", client.model, client, exa_key, x_token
+    if not api_key:
         return provider, model, None, exa_key, x_token
     client = await build_openai_client(base_url, api_key)
     return provider, model, client, exa_key, x_token
@@ -122,6 +130,8 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         parts: list[str] = []
         trace_events: list[dict[str, Any]] = []
         citations: list[int] = []
+        input_tokens = 0
+        output_tokens = 0
         failed = False
         async for event, data in iter_react_events(
             store=services.store,
@@ -140,6 +150,10 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                 trace_events.append(data)
             elif event == "citations":
                 citations = list(data.get("pages") or [])
+            elif event == "usage":
+                input_tokens += int(data.get("input_tokens") or 0)
+                output_tokens += int(data.get("output_tokens") or 0)
+                continue
             elif event == "error":
                 failed = True
             yield sse(event, data)
@@ -163,10 +177,16 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         try:
             await services.billing.record(
                 UsageEvent(
-                    subject=paper.id,
+                    subject=current_uid.get() or paper.id,
                     kind="agent_turn",
                     model=model,
-                    metadata={"chars_out": len(content), "tools": len(trace)},
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    metadata={
+                        "chars_out": len(content),
+                        "tools": len(trace),
+                        "paper_id": paper.id,
+                    },
                 )
             )
         except AdapterNotReady:

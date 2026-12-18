@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 import httpx
 
 from app.factory import Services, get_services
+from app.security.identity import current_uid
 from app.security.smoke import SmokeResult, smoke_test_llm
 from app.security.ssrf import SSRFError
 
@@ -50,7 +51,7 @@ async def _view(services: Services) -> dict[str, object]:
     api_key = await services.vault.get(_KEY)
     exa = await services.vault.get(_EXA)
     x_token = await services.vault.get(_X)
-    return {
+    view: dict[str, object] = {
         "storage": services.settings.storage,
         "provider": provider,
         "base_url": base_url,
@@ -62,7 +63,19 @@ async def _view(services: Services) -> dict[str, object]:
         "has_x_bearer_token": bool(x_token),
         "x_bearer_token_hint": _hint(x_token),
         "billing_enabled": services.billing_enabled,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "events": 0},
     }
+    try:
+        summary = await services.billing.summary(current_uid.get() or "local")
+    except Exception:
+        summary = None
+    if summary is not None:
+        view["usage"] = {
+            "input_tokens": summary.input_tokens,
+            "output_tokens": summary.output_tokens,
+            "events": summary.events,
+        }
+    return view
 
 
 async def _apply_secret(services: Services, name: str, value: str | None) -> None:
@@ -111,6 +124,11 @@ async def smoke_test(
     base_url = (body.base_url or await services.vault.get(_BASE) or services.settings.default_base_url).strip()
     model = (body.model or await services.vault.get(_MODEL) or services.settings.default_model).strip()
     api_key = body.api_key.strip() if body.api_key and body.api_key.strip() else await services.vault.get(_KEY) or ""
+    if provider == "gemini" and services.settings.storage == "gcp":
+        from app.agent.llm import smoke_managed_gemini
+
+        result = await smoke_managed_gemini(services.settings, model)
+        return {"ok": result.ok, "method": result.method, "detail": result.detail}
     try:
         result: SmokeResult = await smoke_test_llm(
             base_url,
