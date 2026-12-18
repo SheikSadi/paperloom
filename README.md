@@ -60,7 +60,7 @@ browser
 | `Store` | SQLite at `./data/paperloom.db` (papers, pages, FTS5 chunks, optional cosine, threads, messages, cache) |
 | `BlobCache` | `./data/papers/{paper_id}/paper.pdf` |
 | `KeyVault` | SQLite settings, then `.env` / process environment |
-| `BillingLedger` | `NoOpBillingLedger` — calls are recorded nowhere |
+| `BillingLedger` | `NoOpBillingLedger` — unlimited local usage, in-memory summary for Settings |
 
 `STORAGE=gcp` uses Firestore, a shared GCS paper cache, and Cloud KMS envelope encryption. Google client libraries are imported only inside those methods, and only after the factory selects GCP. `STORAGE=local` does not import them and does not require Google sign-in. On Cloud Run the web service sends a Google identity token to the API and a short-lived HMAC user assertion (`X-PaperLoom-User-Token`) so every Firestore read is scoped to the signed-in uid. Gemini 2.5 Flash and Pro are the managed models; an OpenAI-compatible base URL still works as bring-your-own.
 

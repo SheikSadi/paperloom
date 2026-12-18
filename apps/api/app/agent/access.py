@@ -1,15 +1,20 @@
 """Who may call managed Gemini, and how many times today.
 
 Free accounts on the hosted desk get a small UTC-day budget and Flash only.
-A paid plan, or an email in ``ALLOWED_GEMINI_EMAILS``, may use Pro and is not
-counted against that free budget. The budget is spent before Vertex is called.
+A plan in ``PAID_PLANS``, or a positive credit balance, may use Pro. Credits
+are reserved by the chat route before Vertex is called. Emails in
+``ALLOWED_GEMINI_EMAILS`` keep Pro access under ``ALLOWLIST_DAILY_MANAGED_TURNS``.
 """
+
+from contextvars import ContextVar
 
 from fastapi import HTTPException
 
 from app.security.identity import current_email
 
 PRO_MODEL = "gemini-2.5-pro"
+# free | allowlist | credits. The chat route reserves only for credits.
+turn_billing_mode: ContextVar[str] = ContextVar("paperloom_turn_billing", default="free")
 
 
 class ManagedAccessError(Exception):
@@ -33,6 +38,7 @@ async def authorize_managed_gemini(services: object, model: str) -> str:
             email=current_email.get() or "",
             daily_limit=int(settings.free_daily_managed_turns),
             allowlist=set(settings.gemini_email_allowlist),
+            allowlist_daily_limit=int(getattr(settings, "allowlist_daily_managed_turns", 200)),
         )
     except ManagedAccessError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

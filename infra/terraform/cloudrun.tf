@@ -60,6 +60,45 @@ resource "google_cloud_run_v2_service" "api" {
         value = var.allowed_gemini_emails
       }
       env {
+        name  = "ALLOWLIST_DAILY_MANAGED_TURNS"
+        value = tostring(var.allowlist_daily_managed_turns)
+      }
+      env {
+        name  = "ADMIN_EMAILS"
+        value = var.admin_emails
+      }
+      env {
+        name  = "MANAGED_MARGIN_PCT"
+        value = tostring(var.managed_margin_pct)
+      }
+      env {
+        name = "POLAR_WEBHOOK_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["polar"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "POLAR_ACCESS_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["polar_token"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "POLAR_PRODUCT_MAP_JSON"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["polar_catalog"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
         name  = "GEMINI_MAX_OUTPUT_TOKENS"
         value = tostring(var.gemini_max_output_tokens)
       }

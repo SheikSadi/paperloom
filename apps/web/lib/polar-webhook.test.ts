@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resetIdentityCache } from "./gcp-identity";
+import { forwardPolarWebhook } from "./polar-webhook";
+
+function jwtWithExp(exp: number): string {
+  const body = Buffer.from(JSON.stringify({ exp })).toString("base64url");
+  return `hdr.${body}.sig`;
+}
+
+test("polar webhook forwards the raw body and strips cookies and browser auth", async () => {
+  resetIdentityCache();
+  const calls: { url: string; body: string; headers: Headers }[] = [];
+  const payload = '{"type":"order.paid","data":{"id":"order_12345678"}}';
+  const request = new Request("http://localhost/api/billing/webhooks/polar", {
+    method: "POST",
+    headers: {
+      cookie: "paperloom_session=session-secret",
+      authorization: "Bearer browser-token",
+      "x-paperloom-user-token": "forged",
+      "webhook-id": "msg_12345678",
+      "webhook-timestamp": "1700000000",
+      "webhook-signature": "v1,abc",
+      "content-type": "application/json",
+    },
+    body: payload,
+  });
+  const response = await forwardPolarWebhook({
+    request,
+    apiUrl: "http://127.0.0.1:9",
+    storage: "local",
+    fetchImpl: async (input, init) => {
+      calls.push({
+        url: String(input),
+        body: Buffer.from(init?.body as ArrayBuffer).toString("utf8"),
+        headers: new Headers(init?.headers),
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "http://127.0.0.1:9/api/billing/webhooks/polar");
+  assert.equal(calls[0].body, payload);
+  assert.equal(calls[0].headers.get("cookie"), null);
+  assert.equal(calls[0].headers.get("authorization"), null);
+  assert.equal(calls[0].headers.get("x-paperloom-user-token"), null);
+  assert.equal(calls[0].headers.get("webhook-id"), "msg_12345678");
+  assert.equal(calls[0].headers.get("webhook-timestamp"), "1700000000");
+  assert.equal(calls[0].headers.get("webhook-signature"), "v1,abc");
+  assert.equal(calls[0].headers.get("content-type"), "application/json");
+});
+
+test("hosted polar webhook adds the identity token and still drops the session", async () => {
+  resetIdentityCache();
+  const now = () => 1_700_000_000_000;
+  const identity = jwtWithExp(Math.floor(now() / 1000) + 3600);
+  const payload = '{"type":"subscription.active"}';
+  let upstreamAuth: string | null = null;
+  let upstreamCookie: string | null = null;
+  let upstreamUser: string | null = null;
+  const request = new Request("https://research.ai4pbd.com/api/billing/webhooks/polar", {
+    method: "POST",
+    headers: {
+      cookie: "paperloom_session=session-secret",
+      authorization: "Bearer browser-token",
+      "x-paperloom-user-token": "forged",
+      "webhook-id": "msg_hosted01",
+      "webhook-signature": "v1,sig",
+      "content-type": "application/json",
+    },
+    body: payload,
+  });
+  await forwardPolarWebhook({
+    request,
+    apiUrl: "https://paperloom-api.example.run.app",
+    storage: "gcp",
+    now,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes("metadata.google.internal")) {
+        return new Response(identity, { status: 200 });
+      }
+      const headers = new Headers(init?.headers);
+      upstreamAuth = headers.get("authorization");
+      upstreamCookie = headers.get("cookie");
+      upstreamUser = headers.get("x-paperloom-user-token");
+      assert.equal(Buffer.from(init?.body as ArrayBuffer).toString("utf8"), payload);
+      assert.equal(headers.get("webhook-id"), "msg_hosted01");
+      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+    },
+  });
+  assert.equal(upstreamCookie, null);
+  assert.equal(upstreamUser, null);
+  assert.equal(upstreamAuth, `Bearer ${identity}`);
+});

@@ -11,12 +11,13 @@ from pydantic import BaseModel, Field
 from app.adapters.base import AdapterNotReady
 from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
+from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
 from app.papers.service import new_id
 from app.security.http import build_openai_client
-from app.security.identity import current_uid
+from app.security.identity import current_uid, require_uid
 from app.security.ssrf import SSRFError
 
 logger = logging.getLogger(__name__)
@@ -80,11 +81,19 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     if paper is None:
         raise HTTPException(status_code=404, detail="Paper not found.")
     provider_name = (await services.vault.get("llm.provider") or "openai").strip().lower()
+    reservation_id: str | None = None
+    billing_uid = current_uid.get() or ""
+    web_billable = False
+    x_billable = False
     if provider_name == "gemini" and services.settings.storage == "gcp":
         requested = (await services.vault.get("llm.model") or services.settings.default_model).strip()
-        await authorize_managed_gemini(services, requested)
+        resolved = await authorize_managed_gemini(services, requested)
+        web_billable, x_billable = await platform_tools(services)
+        reservation_id = await open_credit_reservation(services, resolved)
+        if reservation_id:
+            billing_uid = require_uid()
 
-    holder: dict[str, Any] = {"client": None}
+    holder: dict[str, Any] = {"client": None, "settled": reservation_id is None}
 
     async def events():
         try:
@@ -94,6 +103,12 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             client = holder["client"]
             if client is not None:
                 await client.close()
+            if reservation_id and not holder["settled"]:
+                try:
+                    await services.billing.release_reservation(billing_uid, reservation_id, "turn_failed")
+                except Exception:
+                    logger.info("credit reservation release failed")
+                holder["settled"] = True
 
     async def _events():
         thread_id = body.thread_id
@@ -179,21 +194,50 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                     tool_trace=trace,
                 )
             )
+        web_calls, x_calls = count_upstream_tools(trace_events, web=web_billable, x_search=x_billable)
+        usage_meta = {
+            "chars_out": len(content),
+            "tools": len(trace),
+            "paper_id": paper.id,
+            "kind": "agent_turn",
+            "model": model,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "web_search_calls": web_calls,
+            "x_search_calls": x_calls,
+        }
         try:
-            await services.billing.record(
-                UsageEvent(
-                    subject=current_uid.get() or paper.id,
-                    kind="agent_turn",
-                    model=model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    metadata={
-                        "chars_out": len(content),
-                        "tools": len(trace),
-                        "paper_id": paper.id,
-                    },
+            if reservation_id:
+                if failed:
+                    await services.billing.release_reservation(billing_uid, reservation_id, "provider_error")
+                else:
+                    cost = actual_turn_microusd(
+                        services,
+                        model=model,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        web_calls=web_calls,
+                        x_calls=x_calls,
+                    )
+                    usage_meta["cost_microusd"] = cost
+                    await services.billing.reconcile_reservation(
+                        billing_uid,
+                        reservation_id,
+                        cost,
+                        usage_meta,
+                    )
+                holder["settled"] = True
+            else:
+                await services.billing.record(
+                    UsageEvent(
+                        subject=current_uid.get() or paper.id,
+                        kind="agent_turn",
+                        model=model,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        metadata=usage_meta,
+                    )
                 )
-            )
         except AdapterNotReady:
             logger.info("billing ledger not ready; turn was not metered")
         yield sse(

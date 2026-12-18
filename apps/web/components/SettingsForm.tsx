@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { BillingPanel } from "@/components/BillingPanel";
 import { TopBar } from "@/components/TopBar";
 import { api } from "@/lib/api";
 import type { SettingsView, SmokeResult } from "@/lib/types";
@@ -110,7 +111,8 @@ export function SettingsForm() {
   return (
     <div className="min-h-dvh">
       <TopBar trailing={<Link href="/">Desk</Link>} />
-      <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 lg:grid-cols-[1.3fr_0.7fr] sm:px-8">
+      <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 sm:px-8">
+        <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
         <section className="rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Bring your own model</p>
           <h1 className="mt-2 font-display text-4xl tracking-tight">Settings</h1>
@@ -252,7 +254,7 @@ export function SettingsForm() {
           </h2>
           <p className="mt-3 text-sm leading-6 text-muted">
             {local
-              ? "Local mode does not call Gemini or meter usage. The hosted desk at research.ai4pbd.com runs Gemini 2.5 in sheiksadi-dev, us-central1."
+              ? "Local mode does not call Gemini or charge credits. The hosted desk at research.ai4pbd.com runs Gemini 2.5 in sheiksadi-dev, us-central1."
               : "Gemini 2.5 runs in sheiksadi-dev, us-central1. Bring-your-own keys are envelope-encrypted with Cloud KMS. Each turn is written to your usage log."}
           </p>
           <dl className="mt-6 space-y-3 text-sm">
@@ -263,7 +265,12 @@ export function SettingsForm() {
             <Row label="Project" value="sheiksadi-dev" />
             <Row label="Region" value="us-central1" />
           </dl>
+          <a href="#billing" className="mt-6 inline-block text-sm text-pine">
+            Billing and usage
+          </a>
         </aside>
+        </div>
+        <BillingPanel settings={settings} />
       </main>
     </div>
   );

@@ -11,7 +11,12 @@ from app.config import Settings
 from app.security.identity import current_email, current_uid
 from app.security.internal_auth import InternalAuthError, verify_user_token
 
-_PUBLIC_PREFIXES = ("/api/billing/",)
+# Polar verifies webhook-id, webhook-timestamp, and webhook-signature.
+# Other billing routes still require the BFF user assertion.
+_PUBLIC_PATHS = {
+    "/api/billing/webhooks/polar",
+    "/api/billing/polar/webhook",
+}
 _OPEN_PATHS = {"/health", "/docs", "/redoc", "/openapi.json"}
 
 
@@ -26,7 +31,7 @@ class InternalAuthMiddleware:
             return
         path = scope.get("path") or ""
         method = (scope.get("method") or "GET").upper()
-        if method == "OPTIONS" or path in _OPEN_PATHS or path.startswith(_PUBLIC_PREFIXES):
+        if method == "OPTIONS" or path in _OPEN_PATHS or path.rstrip("/") in _PUBLIC_PATHS:
             await self.app(scope, receive, send)
             return
         if not path.startswith("/api"):

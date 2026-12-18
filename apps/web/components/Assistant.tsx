@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CitedText } from "@/components/CitedText";
-import { isRecord, streamChat } from "@/lib/api";
+import { ApiError, isRecord, streamChat } from "@/lib/api";
 import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -44,6 +45,7 @@ export function Assistant({
   const [draft, setDraft] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [billingBlock, setBillingBlock] = useState<{ status: number; message: string } | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -66,6 +68,7 @@ export function Assistant({
     setDraft("");
     onQuoteUsed();
     setError(null);
+    setBillingBlock(null);
     const userId = `local-user-${Date.now()}`;
     const assistantId = `local-assistant-${Date.now()}`;
     setMessages((current) => [
@@ -115,7 +118,11 @@ export function Assistant({
       );
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : "The assistant stopped.");
+        if (err instanceof ApiError && (err.status === 402 || err.status === 429)) {
+          setBillingBlock({ status: err.status, message: err.message });
+        } else {
+          setError(err instanceof Error ? err.message : "The assistant stopped.");
+        }
       }
     } finally {
       sending.current = false;
@@ -159,6 +166,15 @@ export function Assistant({
             </div>
           ),
         )}
+        {billingBlock ? (
+          <p className="text-sm text-clay">
+            {billingBlock.status === 402 ? "Payment required. " : "Daily quota reached. "}
+            {billingBlock.message}{" "}
+            <Link href="/settings#billing" className="underline">
+              Open billing
+            </Link>
+          </p>
+        ) : null}
         {error ? <p className="text-sm text-clay">{error}</p> : null}
       </div>
       <form

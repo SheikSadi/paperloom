@@ -31,9 +31,10 @@ Turn the skeletons into the deployment at `research.ai4pbd.com` without changing
 
 ## Milestone 3 — Managed tier
 
-The hosted desk, for people who do not bring a key.
+The hosted desk, for people who do not bring a key. The code is in the tree. Do not apply Terraform or call live Polar, GCP, or Cloudflare from this milestone.
 
-- `PolarBillingLedger`: verify Polar.sh webhooks, record the plan, and meter agent turns. The webhook route is already mounted.
+- Credit ledger on Firestore: reserve, reconcile, release, and idempotent grants. `STORAGE=local` keeps `NoOpBillingLedger`.
+- Polar.sh Standard Webhooks and checkout, plus a bKash/Nagad pending-top-up adapter with admin approval.
 - Quotas on top of the Firestore usage log. Gemini itself is already callable on the hosted desk.
 - Keep BYOK available on the same deployment. Managed and BYOK must not share secret storage.
 

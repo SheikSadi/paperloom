@@ -56,6 +56,65 @@ export type SessionView = {
   user: { uid: string; email: string; name: string } | null;
 };
 
+export type BillingPack = {
+  id: string;
+  label: string;
+  microusd: number;
+  usd: string;
+  checkout_ready: boolean;
+  kind: string;
+};
+
+export type BillingUsage = {
+  id: string;
+  created_at: string | null;
+  kind: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_microusd: number;
+  cost_usd: string;
+};
+
+export type BillingLedgerEntry = {
+  id: string;
+  created_at: string | null;
+  amount_microusd: number;
+  amount_usd: string;
+  reason: string;
+  source: string;
+};
+
+export type BillingTopup = {
+  id: string;
+  provider: string;
+  amount_bdt: number;
+  trx_id: string;
+  status: string;
+  created_at: string | null;
+};
+
+export type BillingSummary = {
+  mode: "local" | "free" | "credits" | "allowlist" | string;
+  plan: string;
+  subscription_status: string;
+  credit_balance_microusd: number;
+  credit_balance_usd: string;
+  daily_free_turns_used: number;
+  daily_free_turns_limit: number;
+  daily_free_turns_remaining: number;
+  allowlist_turns_used: number;
+  allowlist_turns_limit: number;
+  current_period_end: string | null;
+  message: string | null;
+  packs: BillingPack[];
+  plans: { id: string; label: string; plan: string; checkout_ready: boolean }[];
+  usage_events: BillingUsage[];
+  ledger: BillingLedgerEntry[];
+  topups: BillingTopup[];
+  usage: { input_tokens: number; output_tokens: number; events: number };
+};
+
 export type SmokeResult = {
   ok: boolean;
   method: string;

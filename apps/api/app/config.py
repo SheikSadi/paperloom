@@ -27,7 +27,19 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     gemini_max_output_tokens: int = 4096
     free_daily_managed_turns: int = 20
+    allowlist_daily_managed_turns: int = 200
     allowed_gemini_emails: str = ""
+    admin_emails: str = ""
+    managed_margin_pct: int = 25
+    polar_webhook_secret: str = ""
+    polar_access_token: str = ""
+    polar_api_base: str = "https://api.polar.sh"
+    polar_product_map_json: str = ""
+    gemini_price_json: str = ""
+    web_search_microusd: int = 5_000
+    x_search_microusd: int = 10_000
+    bdt_per_usd: float = 120.0
+    public_app_url: str = "https://research.ai4pbd.com"
 
     @field_validator("storage")
     @classmethod
@@ -44,3 +56,14 @@ class Settings(BaseSettings):
     @property
     def gemini_email_allowlist(self) -> set[str]:
         return {item.strip().lower() for item in self.allowed_gemini_emails.split(",") if item.strip()}
+
+    @property
+    def admin_email_allowlist(self) -> set[str]:
+        return {item.strip().lower() for item in self.admin_emails.split(",") if item.strip()}
+
+    @field_validator("managed_margin_pct")
+    @classmethod
+    def _margin(cls, value: int) -> int:
+        if value < 0 or value > 1000:
+            raise ValueError("MANAGED_MARGIN_PCT must be between 0 and 1000")
+        return value

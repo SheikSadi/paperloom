@@ -1,0 +1,586 @@
+"""Firestore credit ledger.
+
+Every balance change runs inside one backend transaction. Reservations cannot
+drive ``credit_balance_microusd`` negative, and webhook grants are keyed so a
+replayed event does not credit twice.
+
+Document layout, in addition to the usage log:
+  users/{uid}/credit_reservations/{reservation_id}
+  users/{uid}/credit_ledger/{entry_id}
+  users/{uid}/topup_requests/{request_id}
+  billing_webhook_events/{idempotency_key}
+  topup_trx/{provider}_{trx_id}
+"""
+
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from app.adapters.base import AdapterNotReady
+from app.billing.errors import BillingError, InsufficientCredits
+from app.billing.metering import MAX_GRANT_MICROUSD
+from app.clock import utcnow, utcnow_iso
+from app.models import UsageEvent, UsageSummary
+from app.security.identity import UID_PATTERN
+
+_SAFE_ID = UID_PATTERN
+_RECENT = 20
+
+
+def _safe_uid(uid: str) -> str:
+    if not isinstance(uid, str) or uid in {".", ".."} or not UID_PATTERN.fullmatch(uid):
+        raise BillingError(400, "A valid user id is required.")
+    return uid
+
+
+def _safe_key(value: str, label: str) -> str:
+    if not isinstance(value, str) or not _SAFE_ID.fullmatch(value):
+        raise BillingError(400, f"A valid {label} is required.")
+    return value
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid4().hex[:16]}"
+
+
+def _iso(clock: Any) -> str:
+    current = clock() if clock is not None else utcnow()
+    if not isinstance(current, datetime):
+        return utcnow_iso()
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+
+
+class FirestoreBillingLedger:
+    """Atomic credit account on the Firestore backend."""
+
+    enabled = True
+
+    def __init__(self, backend: Any, *, daily_limit: int = 20, clock: Any | None = None) -> None:
+        self.backend = backend
+        self.daily_limit = max(0, int(daily_limit))
+        self.clock = clock or utcnow
+
+    async def record(self, event: UsageEvent) -> None:
+        uid = _uid_from_context()
+        event_id = _new_id("e")
+        await self.backend.set(
+            f"users/{uid}/usage_events/{event_id}",
+            {
+                "id": event_id,
+                "subject": event.subject,
+                "kind": event.kind,
+                "model": event.model,
+                "input_tokens": int(event.input_tokens or 0),
+                "output_tokens": int(event.output_tokens or 0),
+                "cost_microusd": int((event.metadata or {}).get("cost_microusd") or 0),
+                "metadata": dict(event.metadata or {}),
+                "created_at": _iso(self.clock),
+            },
+            merge=False,
+        )
+
+    async def summary(self, subject: str) -> UsageSummary:
+        uid = _uid_from_context()
+        rows = await self.backend.list_collection(f"users/{uid}/usage_events")
+        input_tokens = 0
+        output_tokens = 0
+        for _doc_id, data in rows:
+            input_tokens += int(data.get("input_tokens") or 0)
+            output_tokens += int(data.get("output_tokens") or 0)
+        return UsageSummary(
+            subject=subject,
+            enabled=True,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            events=len(rows),
+        )
+
+    async def handle_webhook(self, body: bytes, signature: str | None) -> None:
+        del body, signature
+        raise AdapterNotReady("Polar webhooks are verified on POST /api/billing/webhooks/polar.")
+
+    async def get_account_billing(self, uid: str) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        user = await self.backend.get(f"users/{uid}") or {}
+        day = self.clock().astimezone(timezone.utc).date().isoformat()
+        quota = await self.backend.get(f"users/{uid}/quotas/{day}") or {}
+        usage = await self._recent(f"users/{uid}/usage_events")
+        ledger = await self._recent(f"users/{uid}/credit_ledger")
+        topups = await self._recent(f"users/{uid}/topup_requests")
+        used = int(quota.get("turns") or 0)
+        limit = self.daily_limit
+        return {
+            "plan": str(user.get("plan") or "free"),
+            "subscription_status": str(user.get("subscription_status") or "none"),
+            "credit_balance_microusd": int(user.get("credit_balance_microusd") or 0),
+            "current_period_end": user.get("current_period_end"),
+            "billing_customer_id": str(user.get("billing_customer_id") or ""),
+            "credit_ledger": ledger,
+            "usage_events": usage,
+            "daily_free_turns_used": used,
+            "daily_free_turns_limit": limit,
+            "allowlist_turns_used": int(quota.get("allowlist_turns") or 0),
+            "topup_requests": topups,
+        }
+
+    async def reserve_credits(
+        self,
+        uid: str,
+        amount_microusd: int,
+        reservation_id: str,
+        reason: str,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        reservation_id = _safe_key(reservation_id, "reservation id")
+        amount = _positive_amount(amount_microusd)
+        path = f"users/{uid}/credit_reservations/{reservation_id}"
+        user_path = f"users/{uid}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            existing = await txn.get(path)
+            user = await txn.get(user_path) or {}
+            balance = int(user.get("credit_balance_microusd") or 0)
+            if existing:
+                return {
+                    "reservation_id": reservation_id,
+                    "amount_microusd": int(existing.get("amount_microusd") or 0),
+                    "balance_microusd": balance,
+                    "status": str(existing.get("status") or "pending"),
+                    "idempotent": True,
+                }
+            if balance < amount:
+                raise InsufficientCredits(
+                    "Not enough credits for this managed turn. Add credits in Settings."
+                )
+            balance -= amount
+            txn.set(user_path, {"uid": uid, "credit_balance_microusd": balance, "plan": user.get("plan") or "free"}, merge=True)
+            txn.set(
+                path,
+                {
+                    "id": reservation_id,
+                    "amount_microusd": amount,
+                    "status": "pending",
+                    "reason": reason,
+                    "created_at": _iso(self.clock),
+                },
+                merge=False,
+            )
+            return {
+                "reservation_id": reservation_id,
+                "amount_microusd": amount,
+                "balance_microusd": balance,
+                "status": "pending",
+                "idempotent": False,
+            }
+
+        return await self.backend.transaction(op)
+
+    async def reconcile_reservation(
+        self,
+        uid: str,
+        reservation_id: str,
+        actual_cost_microusd: int,
+        usage_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        reservation_id = _safe_key(reservation_id, "reservation id")
+        actual = max(0, int(actual_cost_microusd))
+        meta = dict(usage_meta or {})
+        path = f"users/{uid}/credit_reservations/{reservation_id}"
+        user_path = f"users/{uid}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            reservation = await txn.get(path)
+            if not reservation:
+                raise BillingError(404, "Credit reservation not found.")
+            status = str(reservation.get("status") or "")
+            if status in {"settled", "released"}:
+                user = await txn.get(user_path) or {}
+                return {
+                    "reservation_id": reservation_id,
+                    "status": status,
+                    "idempotent": True,
+                    "balance_microusd": int(user.get("credit_balance_microusd") or 0),
+                    "charged_microusd": int(reservation.get("charged_microusd") or 0),
+                }
+            reserved = int(reservation.get("amount_microusd") or 0)
+            user = await txn.get(user_path) or {}
+            balance = int(user.get("credit_balance_microusd") or 0)
+            delta = reserved - actual
+            if delta > 0:
+                balance += delta
+                charged = reserved - delta
+            else:
+                extra = min(-delta, balance)
+                balance -= extra
+                charged = reserved + extra
+            now = _iso(self.clock)
+            txn.set(user_path, {"credit_balance_microusd": balance}, merge=True)
+            txn.set(
+                path,
+                {
+                    "status": "settled",
+                    "actual_cost_microusd": actual,
+                    "charged_microusd": charged,
+                    "settled_at": now,
+                },
+                merge=True,
+            )
+            event_id = _new_id("e")
+            entry_id = _new_id("c")
+            txn.set(
+                f"users/{uid}/usage_events/{event_id}",
+                {
+                    "id": event_id,
+                    "subject": uid,
+                    "kind": str(meta.get("kind") or "agent_turn"),
+                    "model": str(meta.get("model") or ""),
+                    "input_tokens": int(meta.get("input_tokens") or 0),
+                    "output_tokens": int(meta.get("output_tokens") or 0),
+                    "cost_microusd": charged,
+                    "metadata": meta,
+                    "reservation_id": reservation_id,
+                    "created_at": now,
+                },
+                merge=False,
+            )
+            if charged:
+                txn.set(
+                    f"users/{uid}/credit_ledger/{entry_id}",
+                    {
+                        "id": entry_id,
+                        "amount_microusd": -charged,
+                        "reason": str(reservation.get("reason") or "managed_turn"),
+                        "source": "meter",
+                        "reservation_id": reservation_id,
+                        "created_at": now,
+                        "metadata": {"actual_cost_microusd": actual, "reserved_microusd": reserved},
+                    },
+                    merge=False,
+                )
+            return {
+                "reservation_id": reservation_id,
+                "status": "settled",
+                "idempotent": False,
+                "balance_microusd": balance,
+                "charged_microusd": charged,
+                "usage_event_id": event_id,
+            }
+
+        return await self.backend.transaction(op)
+
+    async def release_reservation(self, uid: str, reservation_id: str, reason: str) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        reservation_id = _safe_key(reservation_id, "reservation id")
+        path = f"users/{uid}/credit_reservations/{reservation_id}"
+        user_path = f"users/{uid}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            reservation = await txn.get(path)
+            user = await txn.get(user_path) or {}
+            balance = int(user.get("credit_balance_microusd") or 0)
+            if not reservation:
+                return {
+                    "reservation_id": reservation_id,
+                    "status": "absent",
+                    "idempotent": True,
+                    "balance_microusd": balance,
+                }
+            status = str(reservation.get("status") or "")
+            if status in {"released", "settled"}:
+                return {
+                    "reservation_id": reservation_id,
+                    "status": status,
+                    "idempotent": True,
+                    "balance_microusd": balance,
+                }
+            reserved = int(reservation.get("amount_microusd") or 0)
+            balance += reserved
+            now = _iso(self.clock)
+            txn.set(user_path, {"credit_balance_microusd": balance}, merge=True)
+            txn.set(
+                path,
+                {"status": "released", "released_at": now, "release_reason": reason, "charged_microusd": 0},
+                merge=True,
+            )
+            return {
+                "reservation_id": reservation_id,
+                "status": "released",
+                "idempotent": False,
+                "balance_microusd": balance,
+                "refunded_microusd": reserved,
+            }
+
+        return await self.backend.transaction(op)
+
+    async def grant_credits(
+        self,
+        uid: str,
+        amount_microusd: int,
+        idempotency_key: str,
+        source: str,
+        external_ref: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        key = _safe_key(idempotency_key, "idempotency key")
+        amount = _grant_amount(amount_microusd)
+
+        async def op(txn: Any) -> dict[str, Any]:
+            return await self._grant(txn, uid, amount, key, source, external_ref, metadata)
+
+        return await self.backend.transaction(op)
+
+    async def update_subscription(
+        self,
+        uid: str,
+        plan: str,
+        subscription_status: str,
+        billing_customer_id: str,
+        current_period_end: str | None,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        key = _safe_key(idempotency_key, "idempotency key")
+        user_path = f"users/{uid}"
+        event_path = f"billing_webhook_events/{key}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            existing = await txn.get(event_path)
+            user = await txn.get(user_path) or {}
+            if existing:
+                return {
+                    "uid": uid,
+                    "plan": str(user.get("plan") or "free"),
+                    "subscription_status": str(user.get("subscription_status") or "none"),
+                    "idempotent": True,
+                }
+            plan_name = (plan or "free").strip().lower() or "free"
+            status = (subscription_status or "none").strip().lower() or "none"
+            now = _iso(self.clock)
+            txn.set(
+                user_path,
+                {
+                    "uid": uid,
+                    "plan": plan_name,
+                    "subscription_status": status,
+                    "billing_customer_id": billing_customer_id or user.get("billing_customer_id") or "",
+                    "current_period_end": current_period_end,
+                    "credit_balance_microusd": int(user.get("credit_balance_microusd") or 0),
+                },
+                merge=True,
+            )
+            txn.set(
+                event_path,
+                {
+                    "uid": uid,
+                    "kind": "subscription",
+                    "plan": plan_name,
+                    "subscription_status": status,
+                    "created_at": now,
+                },
+                merge=False,
+            )
+            return {
+                "uid": uid,
+                "plan": plan_name,
+                "subscription_status": status,
+                "idempotent": False,
+            }
+
+        return await self.backend.transaction(op)
+
+    async def create_topup(
+        self,
+        uid: str,
+        *,
+        provider: str,
+        amount_bdt: int,
+        amount_microusd: int,
+        sender: str,
+        trx_id: str,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        provider_name = provider.strip().lower()
+        trx = trx_id.strip()
+        claim = f"topup_trx/{provider_name}_{trx}"
+        if not _SAFE_ID.fullmatch(f"{provider_name}_{trx}"):
+            raise BillingError(400, "A valid transaction id is required.")
+
+        async def op(txn: Any) -> dict[str, Any]:
+            if await txn.get(claim):
+                raise BillingError(409, "That transaction id was already submitted.")
+            request_id = _new_id("tu")
+            now = _iso(self.clock)
+            doc = {
+                "id": request_id,
+                "uid": uid,
+                "provider": provider_name,
+                "amount_bdt": int(amount_bdt),
+                "amount_microusd": int(amount_microusd),
+                "sender": sender,
+                "trx_id": trx,
+                "status": "pending",
+                "created_at": now,
+            }
+            txn.set(f"users/{uid}/topup_requests/{request_id}", doc, merge=False)
+            txn.set(claim, {"uid": uid, "request_id": request_id, "created_at": now}, merge=False)
+            return doc
+
+        return await self.backend.transaction(op)
+
+    async def approve_topup(self, uid: str, request_id: str, *, admin_email: str) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        request_id = _safe_key(request_id, "request id")
+        path = f"users/{uid}/topup_requests/{request_id}"
+        key = _safe_key(f"bd-topup-{request_id}", "idempotency key")
+
+        async def op(txn: Any) -> dict[str, Any]:
+            request = await txn.get(path)
+            if not request or request.get("uid") not in {None, uid}:
+                raise BillingError(404, "Top-up request not found.")
+            amount = int(request.get("amount_microusd") or 0)
+            status = str(request.get("status") or "")
+            if status == "approved":
+                granted = await self._grant(
+                    txn,
+                    uid,
+                    amount,
+                    key,
+                    "bd_mfs",
+                    str(request.get("trx_id") or ""),
+                    {"provider": request.get("provider"), "request_id": request_id},
+                )
+                granted["idempotent"] = True
+                granted["status"] = "approved"
+                return granted
+            if status != "pending":
+                raise BillingError(409, "Top-up request cannot be approved.")
+            granted = await self._grant(
+                txn,
+                uid,
+                amount,
+                key,
+                "bd_mfs",
+                str(request.get("trx_id") or ""),
+                {"provider": request.get("provider"), "request_id": request_id, "admin": admin_email},
+            )
+            txn.set(
+                path,
+                {
+                    "status": "approved",
+                    "approved_at": _iso(self.clock),
+                    "approved_by": admin_email,
+                },
+                merge=True,
+            )
+            granted["status"] = "approved"
+            return granted
+
+        return await self.backend.transaction(op)
+
+    async def _grant(
+        self,
+        txn: Any,
+        uid: str,
+        amount: int,
+        key: str,
+        source: str,
+        external_ref: str,
+        metadata: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        event_path = f"billing_webhook_events/{key}"
+        existing = await txn.get(event_path)
+        user_path = f"users/{uid}"
+        user = await txn.get(user_path) or {}
+        balance = int(user.get("credit_balance_microusd") or 0)
+        if existing:
+            return {
+                "idempotent": True,
+                "balance_microusd": balance,
+                "amount_microusd": int(existing.get("amount_microusd") or 0),
+                "entry_id": existing.get("entry_id"),
+            }
+        now = _iso(self.clock)
+        entry_id = None
+        if amount > 0:
+            balance += amount
+            entry_id = _new_id("c")
+            txn.set(
+                f"users/{uid}/credit_ledger/{entry_id}",
+                {
+                    "id": entry_id,
+                    "amount_microusd": amount,
+                    "reason": source,
+                    "source": source,
+                    "external_ref": external_ref,
+                    "created_at": now,
+                    "metadata": dict(metadata or {}),
+                },
+                merge=False,
+            )
+        txn.set(
+            user_path,
+            {
+                "uid": uid,
+                "plan": user.get("plan") or "free",
+                "credit_balance_microusd": balance,
+            },
+            merge=True,
+        )
+        txn.set(
+            event_path,
+            {
+                "uid": uid,
+                "amount_microusd": amount,
+                "source": source,
+                "external_ref": external_ref,
+                "entry_id": entry_id,
+                "created_at": now,
+            },
+            merge=False,
+        )
+        return {
+            "idempotent": False,
+            "balance_microusd": balance,
+            "amount_microusd": amount,
+            "entry_id": entry_id,
+        }
+
+    async def _recent(self, path: str) -> list[dict[str, Any]]:
+        rows = await self.backend.list_collection(path)
+        rows.sort(key=lambda item: str(item[1].get("created_at") or ""), reverse=True)
+        found = []
+        for doc_id, data in rows[:_RECENT]:
+            body = dict(data)
+            body.setdefault("id", doc_id)
+            found.append(body)
+        return found
+
+
+def _uid_from_context() -> str:
+    from app.security.identity import require_uid
+
+    return require_uid()
+
+
+def _positive_amount(amount: int) -> int:
+    try:
+        value = int(amount)
+    except (TypeError, ValueError) as exc:
+        raise BillingError(400, "Credit amount is not valid.") from exc
+    if value <= 0 or value > MAX_GRANT_MICROUSD:
+        raise BillingError(400, "Credit amount is not valid.")
+    return value
+
+
+def _grant_amount(amount: int) -> int:
+    try:
+        value = int(amount)
+    except (TypeError, ValueError) as exc:
+        raise BillingError(400, "Credit amount is not valid.") from exc
+    if value < 0 or value > MAX_GRANT_MICROUSD:
+        raise BillingError(400, "Credit amount is not valid.")
+    return value
