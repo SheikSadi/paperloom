@@ -1,6 +1,7 @@
 #!/bin/sh
-# Own the data volume when started as root, then drop to paperloom.
-# Cloud Run starts as paperloom (uid 10001) and skips the chown.
+# Own the data volume when this process is root, then drop root with gosu
+# before the server starts. A runtime that already enforces a non-root uid
+# skips the chown and execs the server as that uid.
 set -eu
 data_dir="${DATA_DIR:-/app/data}"
 if [ "$(id -u)" = "0" ]; then

@@ -41,6 +41,7 @@ from app.adapters.base import IngestLeaseLost
 from app.agent.access import PRO_MODEL, ManagedAccessError, turn_billing_mode
 from app.agent.llm import resolve_gemini_model
 from app.billing.plans import PAID_PLANS
+from app.billing.secrets import is_configured_secret
 from app.clock import utcnow, utcnow_iso
 from app.models import (
     ChunkRecord,
@@ -1043,8 +1044,10 @@ class KmsKeyVault:
         env_name = _PLATFORM_ENV.get(name)
         if not env_name:
             return None
-        value = os.environ.get(env_name, "").strip()
-        return value or None
+        value = os.environ.get(env_name, "")
+        if not is_configured_secret(value):
+            return None
+        return value.strip()
 
     async def secret_origin(self, name: str) -> str:
         """``user`` for an envelope, ``platform`` for a project env key, else ``none``.
@@ -1063,7 +1066,7 @@ class KmsKeyVault:
         if isinstance(secret, dict) and secret.get("encrypted_api_key"):
             return "user"
         env_name = _PLATFORM_ENV.get(name)
-        if env_name and os.environ.get(env_name, "").strip():
+        if env_name and is_configured_secret(os.environ.get(env_name)):
             return "platform"
         return "none"
 

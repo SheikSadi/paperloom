@@ -121,3 +121,26 @@ async def test_preferences_skip_kms_and_unwrap_uses_the_envelope_key() -> None:
     with pytest.raises(RuntimeError):
         await plain_cipher.decrypt(envelope, aad=b"user-a:llm.api_key")
     assert seen["kek"] == "projects/other/keys/rotated"
+
+
+@pytest.mark.asyncio
+async def test_replace_me_is_not_a_platform_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    cipher = KmsEnvelopeCipher(
+        "projects/sheiksadi-dev/locations/us-central1/keyRings/paperloom/cryptoKeys/byok-envelope",
+        kms=FakeKms(),
+    )
+    vault = KmsKeyVault(backend, cipher)
+    monkeypatch.setenv("EXA_API_KEY", "replace-me")
+    monkeypatch.setenv("X_BEARER_TOKEN", "  Replace-Me  ")
+    with as_user("user-a"):
+        assert await vault.get("exa.api_key") is None
+        assert await vault.get("x.bearer_token") is None
+        assert await vault.secret_origin("exa.api_key") == "none"
+        assert await vault.secret_origin("x.bearer_token") == "none"
+
+    monkeypatch.setenv("EXA_API_KEY", "exa-live-key")
+    with as_user("user-a"):
+        assert await vault.get("exa.api_key") == "exa-live-key"
+        assert await vault.secret_origin("exa.api_key") == "platform"
+        assert await vault.secret_origin("x.bearer_token") == "none"

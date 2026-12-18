@@ -5,6 +5,10 @@ resource "google_firestore_database" "paperloom" {
   type        = "FIRESTORE_NATIVE"
 
   depends_on = [time_sleep.after_apis]
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Collection-group index so find_nearest can run on papers/{paper_id}/chunks.

@@ -29,11 +29,20 @@ for cmd in git terraform gcloud; do
   fi
 done
 
+if [[ "${ALLOW_DIRTY:-}" != "1" ]] && [[ -n "$(git status --porcelain)" ]]; then
+  echo "Working tree is dirty. Commit or stash the changes, or set ALLOW_DIRTY=1." >&2
+  exit 1
+fi
+
 SHA="$(git rev-parse HEAD)"
 if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Refusing to tag an image without a full git SHA." >&2
   exit 1
 fi
+
+BUILDER_SA="paperloom-builder@${PROJECT_ID}.iam.gserviceaccount.com"
+SOURCE_BUCKET="${PROJECT_ID}-paperloom-cloudbuild-source"
+CLOUDFLARE_HOSTNAME="${CLOUDFLARE_HOSTNAME:-${DOMAIN%%.*}}"
 
 API_TAG="${REGION}-docker.pkg.dev/${PROJECT_ID}/paperloom/api:${SHA}"
 WEB_TAG="${REGION}-docker.pkg.dev/${PROJECT_ID}/paperloom/web:${SHA}"
@@ -88,7 +97,12 @@ apply_registry() {
     -target=google_project_service.services \
     -target=time_sleep.after_apis \
     -target=google_artifact_registry_repository.paperloom \
-    -target=google_project_iam_member.cloudbuild_artifact_registry
+    -target=google_service_account.builder \
+    -target=google_storage_bucket.cloudbuild_source \
+    -target=google_artifact_registry_repository_iam_member.builder \
+    -target=google_project_iam_member.builder_logging \
+    -target=google_storage_bucket_iam_member.builder_source \
+    -target=google_service_account_iam_member.cloudbuild_builder
 }
 
 if ! apply_registry; then
@@ -104,6 +118,8 @@ build_image() {
     --project="${PROJECT_ID}" \
     --config="${ROOT}/cloudbuild.yaml" \
     --substitutions="_IMAGE=${tag},_DOCKERFILE=Dockerfile" \
+    --service-account="projects/${PROJECT_ID}/serviceAccounts/${BUILDER_SA}" \
+    --gcs-source-staging-dir="gs://${SOURCE_BUCKET}/source" \
     --quiet
 }
 
@@ -148,7 +164,7 @@ if [[ "$SKIP_DNS" != "1" ]]; then
     -backend-config="prefix=paperloom/dns"
   terraform -chdir="${ROOT}/infra/terraform/dns" apply \
     -input=false -auto-approve -lock-timeout=5m \
-    -var="hostname=research" \
+    -var="hostname=${CLOUDFLARE_HOSTNAME}" \
     -var="target=ghs.googlehosted.com" \
     -var="proxied=${CLOUDFLARE_PROXIED}"
 fi

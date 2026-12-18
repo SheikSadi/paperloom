@@ -4,6 +4,7 @@ import {
   SESSION_COOKIE,
   authOrigin,
   cookieFlags,
+  isConfiguredSecret,
   isGcp,
   googleProfileAllowed,
   readOAuthState,
@@ -17,7 +18,11 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (!isGcp()) {
     return NextResponse.json({ detail: "Google sign-in is only used on the hosted desk." }, { status: 404 });
   }
-  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !process.env.INTERNAL_AUTH_SECRET) {
+  if (
+    !isConfiguredSecret(process.env.GOOGLE_CLIENT_ID) ||
+    !isConfiguredSecret(process.env.GOOGLE_CLIENT_SECRET) ||
+    !isConfiguredSecret(process.env.INTERNAL_AUTH_SECRET)
+  ) {
     return NextResponse.json({ detail: "Google sign-in is not configured." }, { status: 503 });
   }
   const code = request.nextUrl.searchParams.get("code") || "";

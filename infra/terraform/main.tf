@@ -17,6 +17,7 @@ locals {
     "secretmanager.googleapis.com",
     "aiplatform.googleapis.com",
     "iam.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
   ])
 }
 

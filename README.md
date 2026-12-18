@@ -101,8 +101,8 @@ The hosted desk is project `sheiksadi-dev`, region `us-central1`, hostname `rese
 What the script does:
 
 1. Applies `infra/terraform/bootstrap`, which creates a private versioned state bucket (`sheiksadi-dev-paperloom-tfstate`). `paperloom-api` and `paperloom-web` are not members of that bucket.
-2. Initializes the GCS backend (`prefix=paperloom/gcp`) and applies just the APIs and Artifact Registry, so the registry exists before the push.
-3. Builds `apps/api` and `apps/web` with Cloud Build. Each image is tagged with the git SHA. Cloud Run is then pinned to that digest.
+2. Initializes the GCS backend (`prefix=paperloom/gcp`) and applies the APIs, Artifact Registry, and the `paperloom-builder` service account. That account can push only to the `paperloom` repository, write logs, and administer `sheiksadi-dev-paperloom-cloudbuild-source`. It cannot read Terraform state.
+3. Builds `apps/api` and `apps/web` with Cloud Build as `paperloom-builder`. Each image is tagged with the git SHA. Cloud Run is then pinned to that digest. The script stops if the git tree is dirty unless `ALLOW_DIRTY=1`.
 4. Applies `infra/terraform` (Cloud Run, Firestore, the papers bucket, KMS, Secret Manager, and the `research.ai4pbd.com` domain mapping) and `infra/terraform/dns` (CNAME to `ghs.googlehosted.com`, `proxied = false`).
 
 ```bash

@@ -14,6 +14,11 @@ export function isGcp(storage = process.env.STORAGE): boolean {
   return (storage || "local").trim().toLowerCase() === "gcp";
 }
 
+export function isConfiguredSecret(value: string | null | undefined): boolean {
+  const text = (value || "").trim().toLowerCase();
+  return text.length > 0 && text !== "replace-me";
+}
+
 export function authOrigin(): string {
   return (
     process.env.AUTH_URL ||
