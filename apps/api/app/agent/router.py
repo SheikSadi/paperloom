@@ -1,5 +1,6 @@
 """SSE chat endpoint. The process keeps no agent session between requests."""
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -11,12 +12,13 @@ from pydantic import BaseModel, Field
 from app.adapters.base import AdapterNotReady
 from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
+from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
 from app.papers.service import new_id
 from app.security.http import build_openai_client
-from app.security.identity import current_uid
+from app.security.identity import current_uid, require_uid
 from app.security.ssrf import SSRFError
 
 logger = logging.getLogger(__name__)
@@ -54,10 +56,19 @@ def _merge_trace(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [merged[tool_id] for tool_id in order]
 
 
-async def _llm_client(services: Services):
-    provider = (await services.vault.get("llm.provider") or "openai").strip().lower()
-    base_url = (await services.vault.get("llm.base_url") or services.settings.default_base_url).strip()
-    model = (await services.vault.get("llm.model") or services.settings.default_model).strip()
+async def _llm_client(
+    services: Services,
+    *,
+    provider: str,
+    model: str,
+    base_url: str,
+):
+    """Build the client for a turn config that was already read.
+
+    Provider and model are not read again. A settings write during the turn
+    cannot switch an OpenAI request onto managed Gemini after the quota check.
+    """
+
     api_key = await services.vault.get("llm.api_key")
     exa_key = await services.vault.get("exa.api_key")
     x_token = await services.vault.get("x.bearer_token")
@@ -74,26 +85,99 @@ async def _llm_client(services: Services):
     return provider, model, client, exa_key, x_token
 
 
+def _consumed(holder: dict[str, Any]) -> tuple[int, int, int, int]:
+    web_calls, x_calls = count_upstream_tools(
+        holder["trace_events"],
+        web=bool(holder["web_billable"]),
+        x_search=bool(holder["x_billable"]),
+    )
+    return int(holder["input_tokens"]), int(holder["output_tokens"]), web_calls, x_calls
+
+
+async def _settle_reservation(services: Services, holder: dict[str, Any], *, release_reason: str) -> None:
+    """Reconcile a hold that already spent tokens or tools. Otherwise refund it."""
+
+    reservation_id = holder.get("reservation_id")
+    if not reservation_id or holder.get("settled"):
+        return
+    input_tokens, output_tokens, web_calls, x_calls = _consumed(holder)
+    meta = {
+        "paper_id": holder.get("paper_id") or "",
+        "kind": "agent_turn",
+        "model": holder.get("model") or "",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "web_search_calls": web_calls,
+        "x_search_calls": x_calls,
+        "partial": True,
+    }
+    try:
+        if input_tokens > 0 or output_tokens > 0 or web_calls > 0 or x_calls > 0:
+            cost = actual_turn_microusd(
+                services,
+                model=str(holder.get("model") or ""),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                web_calls=web_calls,
+                x_calls=x_calls,
+            )
+            meta["cost_microusd"] = cost
+            await services.billing.reconcile_reservation(
+                holder["billing_uid"],
+                reservation_id,
+                cost,
+                meta,
+            )
+        else:
+            await services.billing.release_reservation(holder["billing_uid"], reservation_id, release_reason)
+        holder["settled"] = True
+    except AdapterNotReady:
+        holder["settled"] = True
+        logger.info("billing ledger not ready; turn was not metered")
+    except Exception:
+        logger.info("credit reservation settle failed")
+
+
 @router.post("/agent/chat")
 async def chat(body: ChatIn, services: Services = Depends(get_services)) -> StreamingResponse:
     paper = await services.store.get_paper(body.paper_id)
     if paper is None:
         raise HTTPException(status_code=404, detail="Paper not found.")
     provider_name = (await services.vault.get("llm.provider") or "openai").strip().lower()
+    requested_model = (await services.vault.get("llm.model") or services.settings.default_model).strip()
+    base_url = (await services.vault.get("llm.base_url") or services.settings.default_base_url).strip()
+    resolved_model = requested_model
+    reservation_id: str | None = None
+    billing_uid = current_uid.get() or ""
+    web_billable = False
+    x_billable = False
     if provider_name == "gemini" and services.settings.storage == "gcp":
-        requested = (await services.vault.get("llm.model") or services.settings.default_model).strip()
-        await authorize_managed_gemini(services, requested)
+        resolved_model = await authorize_managed_gemini(services, requested_model)
+        web_billable, x_billable = await platform_tools(services)
+        reservation_id = await open_credit_reservation(services, resolved_model)
+        if reservation_id:
+            billing_uid = require_uid()
 
-    holder: dict[str, Any] = {"client": None}
+    holder: dict[str, Any] = {
+        "client": None,
+        "settled": reservation_id is None,
+        "reservation_id": reservation_id,
+        "billing_uid": billing_uid,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "model": resolved_model,
+        "trace_events": [],
+        "web_billable": web_billable,
+        "x_billable": x_billable,
+        "paper_id": paper.id,
+    }
 
     async def events():
         try:
             async for frame in _events():
                 yield frame
         finally:
-            client = holder["client"]
-            if client is not None:
-                await client.close()
+            await _finish_chat(services, holder)
 
     async def _events():
         thread_id = body.thread_id
@@ -125,8 +209,14 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             )
         )
         try:
-            provider, model, client, exa_key, x_token = await _llm_client(services)
+            provider, model, client, exa_key, x_token = await _llm_client(
+                services,
+                provider=provider_name,
+                model=resolved_model,
+                base_url=base_url,
+            )
             holder["client"] = client
+            holder["model"] = model
         except SSRFError as exc:
             yield sse("error", {"message": str(exc)})
             yield sse("done", {"ok": False, "thread_id": thread_id})
@@ -149,16 +239,25 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             exa_key=exa_key,
             x_token=x_token,
         ):
+            if event == "usage":
+                # Record the step before any token from it is written to the client.
+                delta_in = int(data.get("input_tokens") or 0)
+                delta_out = int(data.get("output_tokens") or 0)
+                input_tokens += delta_in
+                output_tokens += delta_out
+                holder["input_tokens"] += delta_in
+                holder["output_tokens"] += delta_out
+                if data.get("model"):
+                    holder["model"] = str(data["model"])
+                continue
             if event == "token":
                 parts.append(str(data.get("text") or ""))
             elif event in {"tool_start", "tool_result"}:
+                # A billable tool is on the holder before its SSE frame is sent.
                 trace_events.append(data)
+                holder["trace_events"].append(data)
             elif event == "citations":
                 citations = list(data.get("pages") or [])
-            elif event == "usage":
-                input_tokens += int(data.get("input_tokens") or 0)
-                output_tokens += int(data.get("output_tokens") or 0)
-                continue
             elif event == "error":
                 failed = True
             yield sse(event, data)
@@ -179,22 +278,53 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                     tool_trace=trace,
                 )
             )
+        input_tokens, output_tokens, web_calls, x_calls = _consumed(holder)
+        usage_meta = {
+            "chars_out": len(content),
+            "tools": len(trace),
+            "paper_id": paper.id,
+            "kind": "agent_turn",
+            "model": holder["model"],
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "web_search_calls": web_calls,
+            "x_search_calls": x_calls,
+        }
         try:
-            await services.billing.record(
-                UsageEvent(
-                    subject=current_uid.get() or paper.id,
-                    kind="agent_turn",
-                    model=model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    metadata={
-                        "chars_out": len(content),
-                        "tools": len(trace),
-                        "paper_id": paper.id,
-                    },
+            if reservation_id:
+                if failed:
+                    await _settle_reservation(services, holder, release_reason="provider_error")
+                else:
+                    cost = actual_turn_microusd(
+                        services,
+                        model=str(holder["model"] or ""),
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        web_calls=web_calls,
+                        x_calls=x_calls,
+                    )
+                    usage_meta["cost_microusd"] = cost
+                    usage_meta["partial"] = False
+                    await services.billing.reconcile_reservation(
+                        billing_uid,
+                        reservation_id,
+                        cost,
+                        usage_meta,
+                    )
+                    holder["settled"] = True
+            else:
+                await services.billing.record(
+                    UsageEvent(
+                        subject=current_uid.get() or paper.id,
+                        kind="agent_turn",
+                        model=str(holder["model"] or model),
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                        metadata=usage_meta,
+                    )
                 )
-            )
         except AdapterNotReady:
+            holder["settled"] = True
             logger.info("billing ledger not ready; turn was not metered")
         yield sse(
             "done",
@@ -210,3 +340,24 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _finish_chat(services: Services, holder: dict[str, Any]) -> None:
+    """Close the model client and settle credits even if the SSE task is cancelled."""
+
+    async def _cleanup() -> None:
+        client = holder.get("client")
+        if client is not None:
+            try:
+                await client.close()
+            except Exception:
+                logger.info("model client close failed")
+            holder["client"] = None
+        await _settle_reservation(services, holder, release_reason="client_disconnect")
+
+    task = asyncio.create_task(_cleanup())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise

@@ -5,7 +5,7 @@ the same methods as stubs and is imported only when ``STORAGE=gcp``, so no
 Google Cloud client is imported or constructed for a local run.
 """
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from app.models import (
     ChunkRecord,
@@ -95,3 +95,49 @@ class BillingLedger(Protocol):
     async def summary(self, subject: str) -> UsageSummary: ...
 
     async def handle_webhook(self, body: bytes, signature: str | None) -> None: ...
+
+    async def get_account_billing(self, uid: str) -> dict[str, Any]: ...
+
+    async def reserve_credits(
+        self,
+        uid: str,
+        amount_microusd: int,
+        reservation_id: str,
+        reason: str,
+    ) -> dict[str, Any]: ...
+
+    async def reconcile_reservation(
+        self,
+        uid: str,
+        reservation_id: str,
+        actual_cost_microusd: int,
+        usage_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def release_reservation(
+        self,
+        uid: str,
+        reservation_id: str,
+        reason: str,
+    ) -> dict[str, Any]: ...
+
+    async def grant_credits(
+        self,
+        uid: str,
+        amount_microusd: int,
+        idempotency_key: str,
+        source: str,
+        external_ref: str = "",
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]: ...
+
+    async def update_subscription(
+        self,
+        uid: str,
+        plan: str,
+        subscription_status: str,
+        billing_customer_id: str,
+        current_period_end: str | None,
+        idempotency_key: str,
+        event_time: int | None = None,
+    ) -> dict[str, Any]: ...

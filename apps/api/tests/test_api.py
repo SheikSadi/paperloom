@@ -62,8 +62,8 @@ async def test_upload_settings_and_blocked_smoke(tmp_path) -> None:
             assert blocked.json()["method"] == "ssrf"
 
             webhook = await client.post("/api/billing/polar/webhook", content=b"{}")
-            assert webhook.status_code == 200
-            assert webhook.json()["metering"] is False
+            assert webhook.status_code == 503
+            assert "POLAR_WEBHOOK_SECRET" in webhook.json()["detail"]
 
             bangla = await client.post(
                 "/api/papers/upload",

@@ -82,6 +82,19 @@ async def iter_react_events(
     assistant_parts: list[str] = []
     input_tokens = 0
     output_tokens = 0
+    reported_in = 0
+    reported_out = 0
+
+    def _unreported_usage() -> dict[str, int] | None:
+        nonlocal reported_in, reported_out
+        delta_in = input_tokens - reported_in
+        delta_out = output_tokens - reported_out
+        if delta_in <= 0 and delta_out <= 0:
+            return None
+        reported_in = input_tokens
+        reported_out = output_tokens
+        return {"input_tokens": delta_in, "output_tokens": delta_out}
+
     for step in range(MAX_STEPS):
         text_parts: list[str] = []
         tool_acc: dict[int, dict[str, str]] = {}
@@ -93,6 +106,8 @@ async def iter_react_events(
                 stream=True,
                 temperature=0.2,
             )
+            # Finish the model call before any token is yielded. A client that
+            # disconnects on the first token must already owe this step.
             async for chunk in stream:
                 usage = getattr(chunk, "usage", None)
                 if usage is not None:
@@ -106,7 +121,6 @@ async def iter_react_events(
                 if content:
                     text_parts.append(content)
                     assistant_parts.append(content)
-                    yield "token", {"text": content}
                 for tool_call in getattr(delta, "tool_calls", None) or []:
                     index = getattr(tool_call, "index", None)
                     slot_index = 0 if index is None else int(index)
@@ -127,13 +141,17 @@ async def iter_react_events(
                     if arguments:
                         slot["arguments"] += arguments
         except Exception:
-            if input_tokens or output_tokens:
-                yield (
-                    "usage",
-                    {"input_tokens": input_tokens, "output_tokens": output_tokens},
-                )
+            pending = _unreported_usage()
+            if pending:
+                yield "usage", {"model": model, **pending}
             yield "error", {"message": "The model request failed."}
             return
+
+        pending = _unreported_usage()
+        if pending:
+            yield "usage", {"model": model, **pending}
+        for text in text_parts:
+            yield "token", {"text": text}
 
         ordered = [tool_acc[index] for index in sorted(tool_acc)]
         if not ordered:
@@ -192,6 +210,7 @@ async def iter_react_events(
             )
 
     text = "".join(assistant_parts)
-    if input_tokens or output_tokens:
-        yield "usage", {"input_tokens": input_tokens, "output_tokens": output_tokens}
+    pending = _unreported_usage()
+    if pending:
+        yield "usage", pending
     yield "citations", {"pages": extract_citations(text)}

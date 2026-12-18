@@ -643,15 +643,240 @@ class LocalKeyVault:
 
 
 class NoOpBillingLedger:
-    """Local mode does not meter usage. The call sites stay identical to GCP."""
+    """Local mode does not charge credits. Usage is kept in memory for Settings.
+
+    ``reserve_credits`` always succeeds so a self-hosted desk is not blocked.
+    Grants and releases are idempotent, matching the hosted ledger's contract.
+    """
 
     enabled = False
 
+    def __init__(self) -> None:
+        self._events: list[UsageEvent] = []
+        self._ledger: list[dict] = []
+        self._reservations: dict[str, dict] = {}
+        self._grants: dict[str, dict] = {}
+        self._subscriptions: dict[str, dict] = {}
+        self._topups: dict[str, dict] = {}
+        self._trx: set[str] = set()
+        self._plan = "local"
+        self._status = "none"
+        self._subscription_updated_at: int | None = None
+
     async def record(self, event: UsageEvent) -> None:
-        return None
+        self._events.append(event)
 
     async def summary(self, subject: str) -> UsageSummary:
-        return UsageSummary(subject=subject, enabled=False)
+        return UsageSummary(
+            subject=subject,
+            enabled=False,
+            input_tokens=sum(item.input_tokens for item in self._events),
+            output_tokens=sum(item.output_tokens for item in self._events),
+            events=len(self._events),
+        )
 
     async def handle_webhook(self, body: bytes, signature: str | None) -> None:
+        del body, signature
         return None
+
+    async def get_account_billing(self, uid: str) -> dict:
+        return {
+            "plan": self._plan,
+            "subscription_status": self._status,
+            "credit_balance_microusd": 0,
+            "current_period_end": None,
+            "billing_customer_id": "",
+            "credit_ledger": list(self._ledger),
+            "usage_events": [
+                {
+                    "id": f"local-{index}",
+                    "kind": event.kind,
+                    "model": event.model,
+                    "input_tokens": event.input_tokens,
+                    "output_tokens": event.output_tokens,
+                    "cost_microusd": 0,
+                    "created_at": "",
+                    "subject": event.subject,
+                }
+                for index, event in enumerate(self._events)
+            ],
+            "daily_free_turns_used": 0,
+            "daily_free_turns_limit": 0,
+            "allowlist_turns_used": 0,
+            "topup_requests": [item for item in self._topups.values() if item.get("uid") in {uid, "local"}],
+        }
+
+    async def reserve_credits(self, uid: str, amount_microusd: int, reservation_id: str, reason: str) -> dict:
+        del uid
+        existing = self._reservations.get(reservation_id)
+        if existing:
+            return {**existing, "idempotent": True}
+        record = {
+            "reservation_id": reservation_id,
+            "amount_microusd": int(amount_microusd),
+            "balance_microusd": 0,
+            "status": "pending",
+            "reason": reason,
+            "idempotent": False,
+        }
+        self._reservations[reservation_id] = record
+        return dict(record)
+
+    async def reconcile_reservation(
+        self,
+        uid: str,
+        reservation_id: str,
+        actual_cost_microusd: int,
+        usage_meta: dict | None = None,
+    ) -> dict:
+        del uid
+        existing = self._reservations.get(reservation_id)
+        if existing and existing.get("status") in {"settled", "released"}:
+            return {**existing, "idempotent": True, "charged_microusd": int(existing.get("charged_microusd") or 0)}
+        meta = dict(usage_meta or {})
+        charged = max(0, int(actual_cost_microusd))
+        self._events.append(
+            UsageEvent(
+                subject="local",
+                kind=str(meta.get("kind") or "agent_turn"),
+                model=str(meta.get("model") or ""),
+                input_tokens=int(meta.get("input_tokens") or 0),
+                output_tokens=int(meta.get("output_tokens") or 0),
+                metadata=meta,
+            )
+        )
+        if existing:
+            existing["status"] = "settled"
+            existing["charged_microusd"] = 0
+        return {
+            "reservation_id": reservation_id,
+            "status": "settled",
+            "idempotent": False,
+            "balance_microusd": 0,
+            "charged_microusd": 0,
+            "recorded_cost_microusd": charged,
+        }
+
+    async def release_reservation(self, uid: str, reservation_id: str, reason: str) -> dict:
+        del uid
+        existing = self._reservations.get(reservation_id)
+        if not existing or existing.get("status") in {"released", "settled"}:
+            return {
+                "reservation_id": reservation_id,
+                "status": (existing or {}).get("status", "absent"),
+                "idempotent": True,
+                "balance_microusd": 0,
+            }
+        existing["status"] = "released"
+        existing["release_reason"] = reason
+        return {
+            "reservation_id": reservation_id,
+            "status": "released",
+            "idempotent": False,
+            "balance_microusd": 0,
+        }
+
+    async def grant_credits(
+        self,
+        uid: str,
+        amount_microusd: int,
+        idempotency_key: str,
+        source: str,
+        external_ref: str = "",
+        metadata: dict | None = None,
+    ) -> dict:
+        del uid, external_ref, metadata
+        existing = self._grants.get(idempotency_key)
+        if existing:
+            return {**existing, "idempotent": True}
+        record = {
+            "idempotent": False,
+            "balance_microusd": 0,
+            "amount_microusd": int(amount_microusd),
+            "source": source,
+        }
+        self._grants[idempotency_key] = record
+        if amount_microusd:
+            self._ledger.append(
+                {
+                    "id": idempotency_key,
+                    "amount_microusd": int(amount_microusd),
+                    "reason": source,
+                    "source": source,
+                    "created_at": "",
+                }
+            )
+        return dict(record)
+
+    async def update_subscription(
+        self,
+        uid: str,
+        plan: str,
+        subscription_status: str,
+        billing_customer_id: str,
+        current_period_end: str | None,
+        idempotency_key: str,
+        event_time: int | None = None,
+    ) -> dict:
+        del uid, billing_customer_id, current_period_end
+        if idempotency_key in self._subscriptions:
+            return {
+                "plan": self._plan,
+                "subscription_status": self._status,
+                "idempotent": True,
+            }
+        if (
+            event_time is not None
+            and self._subscription_updated_at is not None
+            and int(event_time) < self._subscription_updated_at
+        ):
+            self._subscriptions[idempotency_key] = {"ignored": True}
+            return {
+                "plan": self._plan,
+                "subscription_status": self._status,
+                "idempotent": False,
+                "ignored": True,
+            }
+        self._subscriptions[idempotency_key] = {"plan": plan, "subscription_status": subscription_status}
+        self._plan = plan
+        self._status = subscription_status
+        if event_time is not None:
+            self._subscription_updated_at = int(event_time)
+        return {"plan": plan, "subscription_status": subscription_status, "idempotent": False}
+
+    async def create_topup(self, uid: str, **fields) -> dict:
+        from uuid import uuid4
+
+        trx = str(fields.get("trx_id") or "").strip().upper()
+        fields = {**fields, "trx_id": trx}
+        claim = f"{fields.get('provider')}_{trx}"
+        if claim in self._trx:
+            from app.billing.errors import BillingError
+
+            raise BillingError(409, "That transaction id was already submitted.")
+        self._trx.add(claim)
+        request_id = f"tu_{uuid4().hex[:16]}"
+        doc = {"id": request_id, "uid": uid, "status": "pending", **fields}
+        self._topups[request_id] = doc
+        return dict(doc)
+
+    async def approve_topup(self, uid: str, request_id: str, *, admin_email: str) -> dict:
+        from app.billing.errors import BillingError
+
+        request = self._topups.get(request_id)
+        if not request or request.get("uid") != uid:
+            raise BillingError(404, "Top-up request not found.")
+        if request.get("status") == "approved":
+            return {"status": "approved", "idempotent": True, "balance_microusd": 0, "amount_microusd": request.get("amount_microusd")}
+        if request.get("status") != "pending":
+            raise BillingError(409, "Top-up request cannot be approved.")
+        key = f"bd-topup-{request_id}"
+        granted = await self.grant_credits(uid, int(request.get("amount_microusd") or 0), key, "bd_mfs")
+        request["status"] = "approved"
+        request["approved_by"] = admin_email
+        return {
+            "status": "approved",
+            "idempotent": granted.get("idempotent", False),
+            "balance_microusd": 0,
+            "amount_microusd": int(request.get("amount_microusd") or 0),
+        }

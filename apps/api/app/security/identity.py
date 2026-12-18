@@ -16,8 +16,14 @@ class AuthRequired(PermissionError):
     """Raised when a hosted read or write has no verified user."""
 
 
+def acceptable_uid(uid: object) -> bool:
+    """Firestore document ids. ``.`` and ``..`` are path segments, not users."""
+
+    return isinstance(uid, str) and uid not in {".", ".."} and UID_PATTERN.fullmatch(uid) is not None
+
+
 def require_uid() -> str:
     uid = current_uid.get()
-    if not isinstance(uid, str) or not UID_PATTERN.fullmatch(uid):
+    if not acceptable_uid(uid):
         raise AuthRequired("Authentication required.")
     return uid

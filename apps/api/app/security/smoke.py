@@ -20,6 +20,8 @@ class SmokeResult:
     ok: bool
     method: str
     detail: str
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 async def smoke_test_llm(

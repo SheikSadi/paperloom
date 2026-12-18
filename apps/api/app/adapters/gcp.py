@@ -11,7 +11,11 @@ Layout:
   users/{uid}/library/{paper_id}
   users/{uid}/threads/{thread_id}/messages/{msg_id}
   users/{uid}/usage_events/{event_id}   immutable
+  users/{uid}/credit_reservations/{reservation_id}
+  users/{uid}/credit_ledger/{entry_id}
+  users/{uid}/topup_requests/{request_id}
   users/{uid}/cache/{digest}
+  billing_webhook_events/{idempotency_key}
   papers/{paper_id}
   papers/{paper_id}/pages/{n}
   papers/{paper_id}/chunks/{chunk_id}   embedding is a Firestore vector when present
@@ -34,8 +38,9 @@ from typing import Any
 from uuid import uuid4
 
 from app.adapters.base import IngestLeaseLost
-from app.agent.access import PRO_MODEL, ManagedAccessError
+from app.agent.access import PRO_MODEL, ManagedAccessError, turn_billing_mode
 from app.agent.llm import resolve_gemini_model
+from app.billing.plans import PAID_PLANS
 from app.clock import utcnow, utcnow_iso
 from app.models import (
     ChunkRecord,
@@ -44,8 +49,6 @@ from app.models import (
     PaperRecord,
     SearchHit,
     ThreadRecord,
-    UsageEvent,
-    UsageSummary,
 )
 from app.security.identity import current_email, lease_owner, require_uid
 
@@ -262,8 +265,22 @@ class KmsEnvelopeCipher:
         )
         return bytes(response.ciphertext)
 
+    def _kek_allowed(self, name: str) -> bool:
+        base = self.kek_resource
+        if not base or not name:
+            return False
+        if name == base:
+            return True
+        prefix = f"{base}/cryptoKeyVersions/"
+        if not name.startswith(prefix):
+            return False
+        version = name[len(prefix) :]
+        return re.fullmatch(r"[A-Za-z0-9_-]{1,64}", version) is not None
+
     def _unwrap_sync(self, wrapped: bytes, kek_resource: str | None = None) -> bytes:
         name = kek_resource or self.kek_resource
+        if not self._kek_allowed(name):
+            raise ValueError("Refusing to unwrap with a foreign KMS key.")
         response = self._client_sync().decrypt(request={"name": name, "ciphertext": wrapped})
         return bytes(response.plaintext)
 
@@ -468,6 +485,7 @@ class FirestoreStore:
         email: str,
         daily_limit: int,
         allowlist: set[str],
+        allowlist_daily_limit: int = 200,
     ) -> str:
         """Atomically spend one free-tier managed turn, or refuse before Vertex."""
 
@@ -477,29 +495,48 @@ class FirestoreStore:
         day = self.clock().astimezone(timezone.utc).date().isoformat()
         user_path = f"users/{uid}"
         quota_path = f"users/{uid}/quotas/{day}"
+        turn_billing_mode.set("free")
 
-        async def op(txn: Any) -> str:
+        async def op(txn: Any) -> tuple[str, str]:
             user = await txn.get(user_path) or {}
             plan = str(user.get("plan") or "free").strip().lower()
-            privileged = privileged_email or plan != "free"
-            if resolved == PRO_MODEL and not privileged:
-                raise ManagedAccessError(
-                    403,
-                    "gemini-2.5-pro is available on a paid plan.",
-                )
-            if not privileged:
-                quota = await txn.get(quota_path) or {}
-                used = int(quota.get("turns") or 0)
-                limit = max(0, int(daily_limit))
+            paid = plan in PAID_PLANS
+            balance = int(user.get("credit_balance_microusd") or 0)
+            quota = await txn.get(quota_path) or {}
+            if privileged_email:
+                used = int(quota.get("allowlist_turns") or 0)
+                limit = max(0, int(allowlist_daily_limit))
                 if used >= limit:
                     raise ManagedAccessError(
                         429,
                         f"Daily managed Gemini limit of {limit} turns is reached. It resets at 00:00 UTC.",
                     )
+                txn.set(quota_path, {"day": day, "allowlist_turns": used + 1}, merge=True)
+                return resolved, "allowlist"
+            if paid:
+                return resolved, "credits"
+            if resolved == PRO_MODEL:
+                if balance <= 0:
+                    raise ManagedAccessError(
+                        403,
+                        "gemini-2.5-pro is available on a paid plan.",
+                    )
+                return resolved, "credits"
+            used = int(quota.get("turns") or 0)
+            limit = max(0, int(daily_limit))
+            if used < limit:
                 txn.set(quota_path, {"day": day, "turns": used + 1}, merge=True)
-            return resolved
+                return resolved, "free"
+            if balance > 0:
+                return resolved, "credits"
+            raise ManagedAccessError(
+                429,
+                f"Daily managed Gemini limit of {limit} turns is reached. It resets at 00:00 UTC.",
+            )
 
-        return await self.backend.transaction(op)
+        model_name, mode = await self.backend.transaction(op)
+        turn_billing_mode.set(mode)
+        return model_name
 
     async def save_ingested_paper(
         self,
@@ -513,8 +550,7 @@ class FirestoreStore:
         generation = owner or f"g_{uuid4().hex[:16]}"
         existing = await self.backend.get(path) or {}
         if paper.source == "arxiv" and owner and existing.get("lock_owner") not in {None, owner}:
-            if existing.get("lock_owner") != owner:
-                raise IngestLeaseLost(paper.arxiv_id or paper.id)
+            raise IngestLeaseLost(paper.arxiv_id or paper.id)
         await self._write_generation(paper.id, generation, pages, chunks)
         try:
             await self._commit_generation(path, paper, uid, owner, generation, existing)
@@ -704,7 +740,7 @@ class FirestoreStore:
                     collection,
                     "embedding",
                     query_embedding,
-                    top_k,
+                    max(top_k * 3, top_k + 10),
                 )
             except Exception:
                 logger.info("firestore vector search fell back to lexical scoring")
@@ -1126,51 +1162,22 @@ def _aad(uid: str, name: str) -> bytes:
 
 
 class FirestoreUsageLedger:
-    """Append-only usage log at ``users/{uid}/usage_events``."""
+    """Append-only usage log plus the Milestone 3 credit ledger.
+
+    Kept under this name so existing call sites stay stable. The transaction
+    logic lives in ``app.billing.ledger`` and does not import a Google SDK.
+    """
 
     enabled = True
 
-    def __init__(self, backend: Any) -> None:
+    def __init__(self, backend: Any, *, daily_limit: int = 20) -> None:
+        from app.billing.ledger import FirestoreBillingLedger
+
         self.backend = backend
+        self._inner = FirestoreBillingLedger(backend, daily_limit=daily_limit)
 
-    async def record(self, event: UsageEvent) -> None:
-        uid = require_uid()
-        event_id = f"e_{uuid4().hex[:16]}"
-        await self.backend.set(
-            f"users/{uid}/usage_events/{event_id}",
-            {
-                "id": event_id,
-                "subject": event.subject,
-                "kind": event.kind,
-                "model": event.model,
-                "input_tokens": int(event.input_tokens or 0),
-                "output_tokens": int(event.output_tokens or 0),
-                "metadata": dict(event.metadata or {}),
-                "created_at": utcnow_iso(),
-            },
-            merge=False,
-        )
-
-    async def summary(self, subject: str) -> UsageSummary:
-        uid = require_uid()
-        rows = await self.backend.list_collection(f"users/{uid}/usage_events")
-        input_tokens = 0
-        output_tokens = 0
-        for _doc_id, data in rows:
-            input_tokens += int(data.get("input_tokens") or 0)
-            output_tokens += int(data.get("output_tokens") or 0)
-        return UsageSummary(
-            subject=subject,
-            enabled=True,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            events=len(rows),
-        )
-
-    async def handle_webhook(self, body: bytes, signature: str | None) -> None:
-        from app.billing.polar import PolarBillingLedger
-
-        await PolarBillingLedger().handle_webhook(body, signature)
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 # Names imported by the factory and the Milestone 1 boundary checks.

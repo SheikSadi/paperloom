@@ -48,7 +48,7 @@ export function readSessionToken(token: string | undefined, now = Math.floor(Dat
   try {
     const payload = verifyJwt(secret(), token);
     if (payload.iss !== ISSUER || payload.aud !== SESSION_AUDIENCE) return null;
-    if (typeof payload.sub !== "string" || !UID.test(payload.sub)) return null;
+    if (!validUid(payload.sub)) return null;
     if (typeof payload.exp !== "number" || payload.exp <= now) return null;
     return {
       uid: payload.sub,
@@ -132,7 +132,7 @@ export function googleAuthUrl(challenge: string, state: string): string {
 }
 
 export function validUid(value: unknown): value is string {
-  return typeof value === "string" && UID.test(value);
+  return typeof value === "string" && value !== "." && value !== ".." && UID.test(value);
 }
 
 export function googleProfileAllowed<T extends { sub?: unknown; email_verified?: unknown }>(

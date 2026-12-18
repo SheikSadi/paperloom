@@ -72,9 +72,27 @@ variable "free_daily_managed_turns" {
 }
 
 variable "allowed_gemini_emails" {
-  description = "Comma-separated emails that may use Gemini Pro and are exempt from the free daily turn cap. Empty allows no exemptions."
+  description = "Comma-separated emails that may use Gemini Pro under the allowlist daily safety cap. Empty allows no exemptions."
   type        = string
   default     = ""
+}
+
+variable "allowlist_daily_managed_turns" {
+  description = "UTC-day safety cap for ALLOWED_GEMINI_EMAILS. These accounts are not credit-metered."
+  type        = number
+  default     = 200
+}
+
+variable "admin_emails" {
+  description = "Comma-separated emails that may approve a bKash or Nagad top-up. Empty allows nobody. ALLOWED_GEMINI_EMAILS does not grant this."
+  type        = string
+  default     = ""
+}
+
+variable "managed_margin_pct" {
+  description = "Markup added to managed Gemini and hosted tool list prices, as a percent."
+  type        = number
+  default     = 25
 }
 
 variable "gemini_max_output_tokens" {

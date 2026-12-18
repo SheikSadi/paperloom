@@ -52,12 +52,12 @@ async def build_services(settings: Settings) -> Services:
 
     from app.adapters.gcp import (
         FirestoreStore,
-        FirestoreUsageLedger,
         GcsBlobCache,
         GoogleFirestoreBackend,
         KmsEnvelopeCipher,
         KmsKeyVault,
     )
+    from app.billing.ledger import FirestoreBillingLedger
 
     backend = GoogleFirestoreBackend(settings.gcp_project, settings.firestore_database)
     cipher = KmsEnvelopeCipher(settings.kms_key)
@@ -66,7 +66,7 @@ async def build_services(settings: Settings) -> Services:
         store=FirestoreStore(backend),
         blobs=GcsBlobCache(settings.gcs_bucket),
         vault=KmsKeyVault(backend, cipher),
-        billing=FirestoreUsageLedger(backend),
+        billing=FirestoreBillingLedger(backend, daily_limit=settings.free_daily_managed_turns),
         billing_enabled=True,
         _closer=None,
     )

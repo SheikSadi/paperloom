@@ -4,9 +4,11 @@
 
 locals {
   placeholder_secrets = {
-    exa   = "paperloom-exa-api-key"
-    x     = "paperloom-x-bearer-token"
-    polar = "paperloom-polar-webhook-secret"
+    exa           = "paperloom-exa-api-key"
+    x             = "paperloom-x-bearer-token"
+    polar         = "paperloom-polar-webhook-secret"
+    polar_token   = "paperloom-polar-access-token"
+    polar_catalog = "paperloom-polar-product-map"
   }
 }
 

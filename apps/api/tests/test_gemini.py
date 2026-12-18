@@ -138,8 +138,10 @@ async def test_react_loop_sums_gemini_usage(tmp_path) -> None:
     names = [name for name, _data in events]
     assert "tool_result" in names
     assert names[-1] == "citations"
-    usage = next(data for name, data in events if name == "usage")
-    assert usage == {"input_tokens": 31, "output_tokens": 12}
+    usages = [data for name, data in events if name == "usage"]
+    assert sum(item["input_tokens"] for item in usages) == 31
+    assert sum(item["output_tokens"] for item in usages) == 12
+    assert len(usages) == 2
     assert models.calls[0]["model"] == "gemini-2.5-pro"
 
 

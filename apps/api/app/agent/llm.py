@@ -319,6 +319,8 @@ async def smoke_managed_gemini(settings: Any, model: str | None):
             ok=True,
             method="gemini",
             detail=f"Gemini replied ({result.usage.input_tokens} in / {result.usage.output_tokens} out).",
+            input_tokens=result.usage.input_tokens,
+            output_tokens=result.usage.output_tokens,
         )
     finally:
         await _close_provider_client(provider)

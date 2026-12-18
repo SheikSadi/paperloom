@@ -12,7 +12,7 @@ import json
 import time
 from dataclasses import dataclass
 
-from app.security.identity import UID_PATTERN
+from app.security.identity import acceptable_uid
 
 ISSUER = "paperloom-web"
 API_AUDIENCE = "paperloom-api"
@@ -56,7 +56,7 @@ def sign_user_token(
 ) -> str:
     if not secret:
         raise InternalAuthError("INTERNAL_AUTH_SECRET is not configured.")
-    if not UID_PATTERN.fullmatch(uid or ""):
+    if not acceptable_uid(uid):
         raise InternalAuthError("A user id is required.")
     issued = int(time.time() if now is None else now)
     payload = {
@@ -98,7 +98,7 @@ def verify_user_token(secret: str, token: str, *, now: int | None = None) -> Use
     if payload.get("iss") != ISSUER or payload.get("aud") != API_AUDIENCE:
         raise InternalAuthError("Authentication required.")
     uid = payload.get("sub")
-    if not isinstance(uid, str) or not UID_PATTERN.fullmatch(uid):
+    if not acceptable_uid(uid):
         raise InternalAuthError("Authentication required.")
     try:
         issued = int(payload["iat"])

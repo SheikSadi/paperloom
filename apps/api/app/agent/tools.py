@@ -165,11 +165,11 @@ async def web_search(query: str, api_key: str | None) -> dict:
         logger.info("exa search failed host=api.exa.ai")
         return {"configured": True, "message": "Exa could not be reached."}
     if response.status_code >= 400:
-        return {"configured": True, "message": f"Exa returned HTTP {response.status_code}."}
+        return {"configured": True, "upstream": True, "message": f"Exa returned HTTP {response.status_code}."}
     try:
         payload = response.json()
     except ValueError:
-        return {"configured": True, "message": "Exa returned a response that was not JSON."}
+        return {"configured": True, "upstream": True, "message": "Exa returned a response that was not JSON."}
     results = []
     for item in (payload.get("results") or [])[:5]:
         results.append(
@@ -179,7 +179,7 @@ async def web_search(query: str, api_key: str | None) -> dict:
                 "highlights": item.get("highlights") or [],
             }
         )
-    return {"configured": True, "results": results}
+    return {"configured": True, "upstream": True, "results": results}
 
 
 def _x_cache_key(paper_id: str, query: str) -> str:
@@ -202,6 +202,7 @@ async def x_search(store: Store, paper_id: str, query: str, token: str | None) -
             payload = None
         if isinstance(payload, dict):
             payload["cached"] = True
+            payload["upstream"] = False
             return payload
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
@@ -218,11 +219,11 @@ async def x_search(store: Store, paper_id: str, query: str, token: str | None) -
         logger.info("x search failed host=api.x.com")
         return {"configured": True, "message": "X could not be reached."}
     if response.status_code >= 400:
-        return {"configured": True, "message": f"X API returned HTTP {response.status_code}."}
+        return {"configured": True, "upstream": True, "message": f"X API returned HTTP {response.status_code}."}
     try:
         data = response.json()
     except ValueError:
-        return {"configured": True, "message": "X returned a response that was not JSON."}
+        return {"configured": True, "upstream": True, "message": "X returned a response that was not JSON."}
     tweets = []
     for tweet in (data.get("data") or [])[:10]:
         tweets.append(
@@ -233,6 +234,6 @@ async def x_search(store: Store, paper_id: str, query: str, token: str | None) -
                 "author_id": tweet.get("author_id"),
             }
         )
-    payload = {"configured": True, "tweets": tweets, "cached": False}
+    payload = {"configured": True, "tweets": tweets, "cached": False, "upstream": True}
     await store.cache_put(cache_key, json.dumps(payload), X_CACHE_TTL_SECONDS)
     return payload
