@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resetIdentityCache } from "./gcp-identity";
-import { forwardPolarWebhook, MAX_WEBHOOK_BYTES } from "./polar-webhook";
+import { forwardPolarWebhook, MAX_WEBHOOK_BYTES, readLimitedBody } from "./polar-webhook";
 
 function jwtWithExp(exp: number): string {
   const body = Buffer.from(JSON.stringify({ exp })).toString("base64url");
@@ -117,6 +117,47 @@ test("polar webhook rejects a body larger than 1 MB before forwarding", async ()
   assert.equal(response.status, 413);
   const body = (await response.json()) as { detail: string };
   assert.match(body.detail, /too large/);
+});
+
+test("content-length over 1 MiB is rejected before the body is read", async () => {
+  let cancelled = false;
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      controller.enqueue(new Uint8Array([1]));
+      controller.close();
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const headers = {
+    get(name: string) {
+      return name.toLowerCase() === "content-length" ? String(MAX_WEBHOOK_BYTES + 1) : null;
+    },
+  };
+  const result = await readLimitedBody(headers, body);
+  assert.ok(result instanceof Response);
+  assert.equal(result.status, 413);
+  assert.equal(cancelled, true);
+  assert.equal(pulled, 0);
+});
+
+test("a streamed webhook body is cancelled once it passes 1 MiB", async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      controller.enqueue(new Uint8Array(400_000));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const result = await readLimitedBody(new Headers(), body);
+  assert.ok(result instanceof Response);
+  assert.equal(result.status, 413);
+  assert.equal(cancelled, true);
 });
 
 test("polar webhook turns an upstream failure into 502", async () => {

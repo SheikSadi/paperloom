@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resetIdentityCache } from "./gcp-identity";
-import { signJwt, signUserToken, verifyJwt } from "./jwt";
-import { googleProfileAllowed, readOAuthState, validUid } from "./session";
+import { ISSUER, SESSION_AUDIENCE, signJwt, signUserToken, verifyJwt } from "./jwt";
+import { googleProfileAllowed, readOAuthState, readSessionToken, validUid } from "./session";
 import { UpstreamAuthError, buildUpstreamHeaders } from "./upstream";
 
 const VECTOR =
@@ -110,6 +110,47 @@ test("jwt helpers reject an empty secret", () => {
   process.env.INTERNAL_AUTH_SECRET = "";
   try {
     assert.equal(readOAuthState("not-a-token", "state"), null);
+  } finally {
+    if (previous === undefined) delete process.env.INTERNAL_AUTH_SECRET;
+    else process.env.INTERNAL_AUTH_SECRET = previous;
+  }
+});
+
+test("readSessionToken rejects dot uids", () => {
+  const previous = process.env.INTERNAL_AUTH_SECRET;
+  process.env.INTERNAL_AUTH_SECRET = "test-secret";
+  const now = 1_700_000_000;
+  try {
+    const dotted = signJwt("test-secret", {
+      aud: SESSION_AUDIENCE,
+      email: "ada@example.com",
+      exp: now + 60,
+      iat: now,
+      iss: ISSUER,
+      name: "Ada",
+      sub: ".",
+    });
+    assert.equal(readSessionToken(dotted, now), null);
+    const parent = signJwt("test-secret", {
+      aud: SESSION_AUDIENCE,
+      email: "ada@example.com",
+      exp: now + 60,
+      iat: now,
+      iss: ISSUER,
+      name: "Ada",
+      sub: "..",
+    });
+    assert.equal(readSessionToken(parent, now), null);
+    const ok = signJwt("test-secret", {
+      aud: SESSION_AUDIENCE,
+      email: "ada@example.com",
+      exp: now + 60,
+      iat: now,
+      iss: ISSUER,
+      name: "Ada",
+      sub: "1042",
+    });
+    assert.equal(readSessionToken(ok, now)?.uid, "1042");
   } finally {
     if (previous === undefined) delete process.env.INTERNAL_AUTH_SECRET;
     else process.env.INTERNAL_AUTH_SECRET = previous;

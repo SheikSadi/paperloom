@@ -106,6 +106,8 @@ async def iter_react_events(
                 stream=True,
                 temperature=0.2,
             )
+            # Finish the model call before any token is yielded. A client that
+            # disconnects on the first token must already owe this step.
             async for chunk in stream:
                 usage = getattr(chunk, "usage", None)
                 if usage is not None:
@@ -119,7 +121,6 @@ async def iter_react_events(
                 if content:
                     text_parts.append(content)
                     assistant_parts.append(content)
-                    yield "token", {"text": content}
                 for tool_call in getattr(delta, "tool_calls", None) or []:
                     index = getattr(tool_call, "index", None)
                     slot_index = 0 if index is None else int(index)
@@ -142,13 +143,15 @@ async def iter_react_events(
         except Exception:
             pending = _unreported_usage()
             if pending:
-                yield "usage", pending
+                yield "usage", {"model": model, **pending}
             yield "error", {"message": "The model request failed."}
             return
 
         pending = _unreported_usage()
         if pending:
-            yield "usage", pending
+            yield "usage", {"model": model, **pending}
+        for text in text_parts:
+            yield "token", {"text": text}
 
         ordered = [tool_acc[index] for index in sorted(tool_acc)]
         if not ordered:

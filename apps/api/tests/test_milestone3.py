@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 from app.adapters.gcp import FirestoreStore, KmsEnvelopeCipher, PAID_PLANS
 from app.agent.access import ManagedAccessError
 from app.agent.llm import ManagedGeminiClient, ManagedGeminiProvider
+from app.agent.router import ChatIn, chat
 from app.billing.errors import BillingError, InsufficientCredits
 from app.billing.ledger import FirestoreBillingLedger
 from app.billing.metering import actual_turn_microusd, estimate_smoke_microusd, estimate_turn_microusd
@@ -1245,6 +1246,18 @@ async def test_step_two_error_reconciles_step_one_tokens(tmp_path, monkeypatch: 
     assert reservations[-1]["status"] == "settled"
 
 
+class _OneToken:
+    def __init__(self) -> None:
+        self.aio = SimpleNamespace(models=self)
+
+    async def generate_content(self, **_kwargs):
+        return SimpleNamespace(
+            text="Hello",
+            function_calls=[],
+            usage_metadata=SimpleNamespace(prompt_token_count=80, candidates_token_count=15),
+        )
+
+
 @pytest.mark.asyncio
 async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     backend = MemoryFirestore()
@@ -1269,39 +1282,38 @@ async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: 
         billing_enabled=True,
     )
 
-    async def hanging(**_kwargs):
-        yield "usage", {"input_tokens": 80, "output_tokens": 15}
-        yield "token", {"text": "Hello"}
-        raise asyncio.CancelledError()
+    def factory(_settings, model):
+        provider = ManagedGeminiProvider(
+            project="sheiksadi-dev",
+            location="us-central1",
+            model=model,
+            client=_OneToken(),
+            max_output_tokens=16,
+        )
+        return ManagedGeminiClient(provider)
 
-    async def fake_build(_settings: Settings) -> Services:
-        return services
-
-    monkeypatch.setattr("app.agent.router.iter_react_events", hanging)
-    monkeypatch.setattr("app.main.build_services", fake_build)
-    with as_user("user-a"):
+    monkeypatch.setattr("app.agent.llm.managed_gemini_client", factory)
+    with as_user("user-a", "a@example.com"):
         paper = _paper("p_9999999999999999")
         await store.save_ingested_paper(
             paper,
             [PageRecord(paper.id, 1, "hello", "hello")],
             [ChunkRecord("c_chunk0000000001", paper.id, 1, 0, "hello")],
         )
-    estimate = estimate_turn_microusd("gemini-2.5-flash", max_output_tokens=16, margin_pct=0)
-    backend.docs["users/user-a"]["plan"] = "pro"
-    backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
-    app = create_app(settings)
-    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
-    async with app.router.lifespan_context(app):
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-            # The generator is cancelled after the first step's tokens, the same
-            # way an SSE client disconnect aborts the response. The ASGI client
-            # then reports that the body did not finish.
-            with pytest.raises(Exception):
-                await client.post(
-                    "/api/agent/chat",
-                    headers=headers,
-                    json={"paper_id": paper.id, "message": "Stream then disconnect."},
-                )
+        estimate = estimate_turn_microusd("gemini-2.5-flash", max_output_tokens=16, margin_pct=0)
+        backend.docs["users/user-a"]["plan"] = "pro"
+        backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
+        response = await chat(ChatIn(paper_id=paper.id, message="Stream then disconnect."), services)
+        gen = response.body_iterator
+        saw_token = False
+        while True:
+            frame = await gen.__anext__()
+            text = frame.decode() if isinstance(frame, bytes) else str(frame)
+            if text.startswith("event: token"):
+                saw_token = True
+                break
+        assert saw_token
+        await gen.aclose()
     cost = actual_turn_microusd(
         services,
         model="gemini-2.5-flash",
@@ -1310,6 +1322,105 @@ async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: 
         web_calls=0,
         x_calls=0,
     )
+    assert cost > 0
     assert backend.docs["users/user-a"]["credit_balance_microusd"] == estimate - cost
     reservations = [data for key, data in backend.docs.items() if "/credit_reservations/" in key]
     assert reservations[-1]["status"] == "settled"
+
+
+@pytest.mark.asyncio
+async def test_equal_timestamp_does_not_revive_a_canceled_subscription() -> None:
+    backend = MemoryFirestore()
+    ledger = FirestoreBillingLedger(backend)
+    catalog = load_catalog(CATALOG)
+    data = {
+        "id": "sub_12345678",
+        "product_id": "prod_managed",
+        "metadata": {"uid": "user-a"},
+        "customer_id": "cus_1",
+    }
+    canceled = await apply_polar_event(
+        ledger,
+        {
+            "type": "subscription.canceled",
+            "data": {**data, "status": "canceled", "modified_at": 5_000},
+            "_webhook_id": "msg_cancel_eq01",
+            "_webhook_timestamp": 100,
+        },
+        catalog,
+    )
+    assert canceled["applied"] is True
+    assert backend.docs["users/user-a"]["plan"] == "free"
+    assert backend.docs["users/user-a"]["subscription_status"] == "canceled"
+    assert backend.docs["users/user-a"]["subscription_updated_at"] == 5_000
+    revived = await apply_polar_event(
+        ledger,
+        {
+            "type": "subscription.active",
+            "data": {**data, "status": "active", "updated_at": 5_000},
+            "_webhook_id": "msg_active_eq01",
+            "_webhook_timestamp": 9_000,
+        },
+        catalog,
+    )
+    assert revived["applied"] is False
+    assert backend.docs["users/user-a"]["plan"] == "free"
+    assert backend.docs["users/user-a"]["subscription_status"] == "canceled"
+    older = await apply_polar_event(
+        ledger,
+        {
+            "type": "subscription.active",
+            "data": {**data, "status": "active", "modified_at": 1_000},
+            "_webhook_id": "msg_active_old1",
+            "_webhook_timestamp": 8_000,
+        },
+        catalog,
+    )
+    assert older["applied"] is False
+    assert backend.docs["users/user-a"]["subscription_updated_at"] == 5_000
+
+
+@pytest.mark.asyncio
+async def test_cancelled_smoke_releases_the_reservation(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    estimate = estimate_smoke_microusd("gemini-2.5-pro", margin_pct=0)
+    backend.docs["users/user-a"] = {"uid": "user-a", "plan": "pro", "credit_balance_microusd": estimate}
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        gcs_bucket="papers",
+        kms_key=KEK,
+        managed_margin_pct=0,
+    )
+    services = Services(
+        settings=settings,
+        store=FirestoreStore(backend),
+        blobs=_Blobs(),
+        vault=_Vault("gemini-2.5-pro"),
+        billing=FirestoreBillingLedger(backend),
+        billing_enabled=True,
+    )
+
+    async def cancelled(_settings, _model):
+        raise asyncio.CancelledError()
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.agent.llm.smoke_managed_gemini", cancelled)
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            with pytest.raises(BaseException):
+                await client.post(
+                    "/api/settings/smoke-test",
+                    headers=headers,
+                    json={"provider": "gemini", "model": "gemini-2.5-pro"},
+                )
+    assert backend.docs["users/user-a"]["credit_balance_microusd"] == estimate
+    reservations = [data for key, data in backend.docs.items() if "/credit_reservations/" in key]
+    assert reservations
+    assert reservations[-1]["status"] == "released"

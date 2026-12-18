@@ -1,5 +1,6 @@
 """SSE chat endpoint. The process keeps no agent session between requests."""
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -176,10 +177,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             async for frame in _events():
                 yield frame
         finally:
-            client = holder["client"]
-            if client is not None:
-                await client.close()
-            await _settle_reservation(services, holder, release_reason="client_disconnect")
+            await _finish_chat(services, holder)
 
     async def _events():
         thread_id = body.thread_id
@@ -241,21 +239,25 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             exa_key=exa_key,
             x_token=x_token,
         ):
-            if event == "token":
-                parts.append(str(data.get("text") or ""))
-            elif event in {"tool_start", "tool_result"}:
-                trace_events.append(data)
-                holder["trace_events"].append(data)
-            elif event == "citations":
-                citations = list(data.get("pages") or [])
-            elif event == "usage":
+            if event == "usage":
+                # Record the step before any token from it is written to the client.
                 delta_in = int(data.get("input_tokens") or 0)
                 delta_out = int(data.get("output_tokens") or 0)
                 input_tokens += delta_in
                 output_tokens += delta_out
                 holder["input_tokens"] += delta_in
                 holder["output_tokens"] += delta_out
+                if data.get("model"):
+                    holder["model"] = str(data["model"])
                 continue
+            if event == "token":
+                parts.append(str(data.get("text") or ""))
+            elif event in {"tool_start", "tool_result"}:
+                # A billable tool is on the holder before its SSE frame is sent.
+                trace_events.append(data)
+                holder["trace_events"].append(data)
+            elif event == "citations":
+                citations = list(data.get("pages") or [])
             elif event == "error":
                 failed = True
             yield sse(event, data)
@@ -338,3 +340,24 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _finish_chat(services: Services, holder: dict[str, Any]) -> None:
+    """Close the model client and settle credits even if the SSE task is cancelled."""
+
+    async def _cleanup() -> None:
+        client = holder.get("client")
+        if client is not None:
+            try:
+                await client.close()
+            except Exception:
+                logger.info("model client close failed")
+            holder["client"] = None
+        await _settle_reservation(services, holder, release_reason="client_disconnect")
+
+    task = asyncio.create_task(_cleanup())
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        await task
+        raise

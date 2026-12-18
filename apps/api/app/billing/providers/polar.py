@@ -13,6 +13,7 @@ import hmac
 import json
 import time
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlparse
 
@@ -112,6 +113,37 @@ def verify_polar_webhook(
     payload["_webhook_id"] = webhook_id
     payload["_webhook_timestamp"] = issued
     return payload
+
+
+def _coerce_unix(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return int(parsed.timestamp())
+    return None
+
+
+def subscription_event_time(data: Mapping[str, Any], webhook_timestamp: object) -> int | None:
+    """Prefer the Polar object's modified_at or updated_at, then the webhook time."""
+
+    for key in ("modified_at", "updated_at"):
+        parsed = _coerce_unix(data.get(key))
+        if parsed is not None:
+            return parsed
+    return _coerce_unix(webhook_timestamp)
 
 
 def idempotency_key(prefix: str, raw: str) -> str:
@@ -260,11 +292,7 @@ async def apply_polar_event(ledger: Any, event: dict[str, Any], catalog: Catalog
         # Each delivery has its own webhook id so a later cancel still applies.
         # A replay of the same delivery hits the same key.
         key_source = webhook_id or f"{event_type}-{sub_id}-{status}"
-        event_time = event.get("_webhook_timestamp")
-        try:
-            event_unix = int(event_time) if event_time is not None else None
-        except (TypeError, ValueError):
-            event_unix = None
+        event_unix = subscription_event_time(data, event.get("_webhook_timestamp"))
         result = await ledger.update_subscription(
             uid,
             plan,

@@ -363,7 +363,8 @@ class FirestoreBillingLedger:
             plan_name = (plan or "free").strip().lower() or "free"
             status = (subscription_status or "none").strip().lower() or "none"
             now = _iso(self.clock)
-            if incoming is not None and stored is not None and incoming < stored:
+            current_status = str(user.get("subscription_status") or "none").strip().lower()
+            if _subscription_is_stale(stored, incoming, current_status, status):
                 txn.set(
                     event_path,
                     {
@@ -589,6 +590,28 @@ def _uid_from_context() -> str:
     from app.security.identity import require_uid
 
     return require_uid()
+
+
+_TERMINAL_SUBSCRIPTION = frozenset({"canceled", "cancelled", "revoked"})
+
+
+def _subscription_is_stale(
+    stored: int | None,
+    incoming: int | None,
+    current_status: str,
+    new_status: str,
+) -> bool:
+    """True when this delivery must not replace the stored subscription state."""
+
+    if incoming is None or stored is None:
+        return False
+    if incoming < stored:
+        return True
+    return (
+        incoming == stored
+        and current_status in _TERMINAL_SUBSCRIPTION
+        and new_status not in _TERMINAL_SUBSCRIPTION
+    )
 
 
 def _as_unix(value: object) -> int | None:
