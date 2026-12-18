@@ -13,7 +13,7 @@ import hmac
 import json
 import time
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -132,6 +132,10 @@ def _coerce_unix(value: object) -> int | None:
             parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         except ValueError:
             return None
+        # A timestamp with no offset is UTC. fromisoformat would otherwise
+        # treat it as the server's local zone, which Cloud Run does not promise.
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
         return int(parsed.timestamp())
     return None
 

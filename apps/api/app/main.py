@@ -63,6 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(status_code=401, content={"detail": "Authentication required."})
 
     @app.get("/health")
+    @app.get("/healthz")
     async def health() -> dict[str, object]:
         return {"ok": True, "storage": settings.storage}
 

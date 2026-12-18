@@ -54,3 +54,8 @@ jobs:
           TF_VAR_cloudflare_api_token: placeholder
           TF_VAR_cloudflare_zone_id: placeholder
         run: terraform init -backend=false && terraform validate
+      - name: Validate the state-bucket bootstrap
+        working-directory: infra/terraform/bootstrap
+        run: terraform init -backend=false && terraform validate
+      - name: Check the deploy script
+        run: bash -n scripts/deploy-gcp.sh

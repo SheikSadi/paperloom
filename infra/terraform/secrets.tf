@@ -21,7 +21,7 @@ resource "google_secret_manager_secret" "placeholders" {
     auto {}
   }
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }
 
 resource "google_secret_manager_secret_version" "placeholders" {
@@ -47,7 +47,7 @@ resource "google_secret_manager_secret" "internal_auth" {
     auto {}
   }
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }
 
 resource "google_secret_manager_secret_version" "internal_auth" {
@@ -67,7 +67,7 @@ resource "google_secret_manager_secret" "google_oauth_client_id" {
     auto {}
   }
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }
 
 resource "google_secret_manager_secret_version" "google_oauth_client_id" {
@@ -87,7 +87,7 @@ resource "google_secret_manager_secret" "google_oauth_client_secret" {
     auto {}
   }
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }
 
 resource "google_secret_manager_secret_version" "google_oauth_client_secret" {

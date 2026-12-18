@@ -1,5 +1,4 @@
-# Remote state (a GCS backend) belongs here before the first real apply.
-# This skeleton keeps local state so `terraform init` does not need a bucket.
+# The GCS backend block lives in main.tf so this file stays the provider pin.
 terraform {
   required_version = ">= 1.6.0"
 
@@ -11,6 +10,10 @@ terraform {
     random = {
       source  = "hashicorp/random"
       version = "~> 3.6"
+    }
+    time = {
+      source  = "hashicorp/time"
+      version = "~> 0.12"
     }
   }
 }

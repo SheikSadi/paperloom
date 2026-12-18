@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { NextRequest } from "next/server";
 import { resetIdentityCache } from "./gcp-identity";
 import { ISSUER, SESSION_AUDIENCE, signJwt, signUserToken, verifyJwt } from "./jwt";
-import { googleProfileAllowed, readOAuthState, readSessionToken, validUid } from "./session";
+import { apiBaseUrl, authOrigin, googleProfileAllowed, isConfiguredSecret, readOAuthState, readSessionToken, validUid } from "./session";
 import { UpstreamAuthError, buildUpstreamHeaders } from "./upstream";
 
 const VECTOR =
@@ -170,6 +171,70 @@ test("google profiles must have a verified email", () => {
   assert.equal(googleProfileAllowed({ sub: "1042", email_verified: false }), false);
   assert.equal(googleProfileAllowed({ sub: "1042" }), false);
   assert.equal(googleProfileAllowed({ sub: "alice/threads", email_verified: true }), false);
+});
+
+test("hosted URLs accept the Cloud Run env names", () => {
+  const previous = {
+    API_URL: process.env.API_URL,
+    PAPERLOOM_API_URL: process.env.PAPERLOOM_API_URL,
+    AUTH_URL: process.env.AUTH_URL,
+    AUTH_ORIGIN: process.env.AUTH_ORIGIN,
+    PAPERLOOM_PUBLIC_URL: process.env.PAPERLOOM_PUBLIC_URL,
+  };
+  delete process.env.API_URL;
+  delete process.env.AUTH_URL;
+  delete process.env.AUTH_ORIGIN;
+  process.env.PAPERLOOM_API_URL = "https://paperloom-api.example.run.app/";
+  process.env.PAPERLOOM_PUBLIC_URL = "https://research.ai4pbd.com/";
+  assert.equal(apiBaseUrl(), "https://paperloom-api.example.run.app");
+  assert.equal(authOrigin(), "https://research.ai4pbd.com");
+  process.env.AUTH_ORIGIN = "https://research.ai4pbd.com";
+  delete process.env.PAPERLOOM_PUBLIC_URL;
+  assert.equal(authOrigin(), "https://research.ai4pbd.com");
+  process.env.AUTH_URL = "http://127.0.0.1:3000";
+  process.env.API_URL = "http://localhost:8000";
+  assert.equal(authOrigin(), "http://127.0.0.1:3000");
+  assert.equal(apiBaseUrl(), "http://localhost:8000");
+  for (const [key, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+
+test("isConfiguredSecret rejects empty and replace-me", () => {
+  assert.equal(isConfiguredSecret(""), false);
+  assert.equal(isConfiguredSecret("   "), false);
+  assert.equal(isConfiguredSecret(undefined), false);
+  assert.equal(isConfiguredSecret("replace-me"), false);
+  assert.equal(isConfiguredSecret("  Replace-Me  "), false);
+  assert.equal(isConfiguredSecret("client-id.apps.googleusercontent.com"), true);
+});
+
+test("google oauth routes return 503 for the replace-me placeholder", async () => {
+  const keys = ["STORAGE", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "INTERNAL_AUTH_SECRET"] as const;
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.STORAGE = "gcp";
+  process.env.GOOGLE_CLIENT_ID = "replace-me";
+  process.env.GOOGLE_CLIENT_SECRET = "Replace-Me";
+  process.env.INTERNAL_AUTH_SECRET = "real-internal-secret";
+  try {
+    const start = await import("../app/api/auth/google/start/route");
+    const callback = await import("../app/api/auth/google/callback/route");
+    const started = await start.GET(new NextRequest("http://localhost/api/auth/google/start"));
+    const returned = await callback.GET(new NextRequest("http://localhost/api/auth/google/callback"));
+    assert.equal(started.status, 503);
+    assert.equal(returned.status, 503);
+    process.env.GOOGLE_CLIENT_ID = "client-id";
+    process.env.GOOGLE_CLIENT_SECRET = "client-secret";
+    process.env.INTERNAL_AUTH_SECRET = "replace-me";
+    const missingInternal = await start.GET(new NextRequest("http://localhost/api/auth/google/start"));
+    assert.equal(missingInternal.status, 503);
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
 });
 
 test("sign-out redirects with 303", async () => {

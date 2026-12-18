@@ -18,6 +18,7 @@ WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=8080 \
+    HOSTNAME=0.0.0.0 \
     API_URL=http://localhost:8000
 COPY --from=build /app/public ./public
 COPY --from=build /app/.next/standalone ./

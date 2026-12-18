@@ -3,7 +3,7 @@ resource "google_kms_key_ring" "paperloom" {
   name     = "paperloom"
   location = var.region
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }
 
 resource "google_kms_crypto_key" "byok" {

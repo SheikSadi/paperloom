@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isGcp, readSession } from "@/lib/session";
+import { apiBaseUrl, isGcp, readSession } from "@/lib/session";
 import { UpstreamAuthError, buildUpstreamHeaders, isHopHeader } from "@/lib/upstream";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function origin(): string {
-  return (process.env.API_URL || "http://localhost:8000").replace(/\/$/, "");
+  return apiBaseUrl();
 }
 
 async function proxy(

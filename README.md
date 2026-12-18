@@ -90,19 +90,38 @@ cd apps/web && pnpm typecheck && pnpm build
 
 The API suite covers arXiv id normalization, PyMuPDF extraction and chunking, the SSRF guard, SQLite search, the ReAct tool loop with a fake model client, and an upload through the ASGI app.
 
-## Cloud Run skeleton
+## Self-hosted
 
-`infra/terraform` is the Milestone 2 layout for project `sheiksadi-dev` in `us-central1`:
+`docker compose up --build` is the whole local install. `STORAGE=local` uses SQLite and the `paperloom-data` volume. It does not call GCP, and it does not import a Google client library. Optional keys live in `.env` (see `.env.example`) or in Settings.
 
-- Cloud Run `paperloom-web` and `paperloom-api`, `min_instances = 0`, both with a 300s timeout so SSE is not cut off. The API is invoked by the web service account, not `allUsers`.
-- Firestore Native mode
-- a private GCS bucket for the paper cache
-- a Cloud KMS key ring and `byok-envelope` key
-- Secret Manager placeholders
-- runtime service accounts limited to Firestore, that bucket, that key, and those secrets
-- `infra/terraform/dns` — Cloudflare CNAME for `research.ai4pbd.com`, with `proxied = false` until Cloud Run finishes certificate issuance. Apply it only when a zone token exists.
+## GCP Cloud Run
 
-Nothing in this milestone applies that stack. Local mode does not need it.
+The hosted desk is project `sheiksadi-dev`, region `us-central1`, hostname `research.ai4pbd.com`. Apply it with `scripts/deploy-gcp.sh` after `gcloud auth` can manage that project. The script does not apply anything until you run it.
+
+What the script does:
+
+1. Applies `infra/terraform/bootstrap`, which creates a private versioned state bucket (`sheiksadi-dev-paperloom-tfstate`). `paperloom-api` and `paperloom-web` are not members of that bucket.
+2. Initializes the GCS backend (`prefix=paperloom/gcp`) and applies the APIs, Artifact Registry, and the `paperloom-builder` service account. That account can push only to the `paperloom` repository, write logs, and administer `sheiksadi-dev-paperloom-cloudbuild-source`. It cannot read Terraform state.
+3. Builds `apps/api` and `apps/web` with Cloud Build as `paperloom-builder`. Each image is tagged with the git SHA. Cloud Run is then pinned to that digest. The script stops if the git tree is dirty unless `ALLOW_DIRTY=1`.
+4. Applies `infra/terraform` (Cloud Run, Firestore, the papers bucket, KMS, Secret Manager, and the `research.ai4pbd.com` domain mapping) and `infra/terraform/dns` (CNAME to `ghs.googlehosted.com`, `proxied = false`).
+
+```bash
+export TF_VAR_cloudflare_api_token="..."   # DNS edit on ai4pbd.com; not committed
+export TF_VAR_cloudflare_zone_id="..."
+./scripts/deploy-gcp.sh
+```
+
+`SKIP_DNS=1` stops after the GCP stack. `CLOUDFLARE_PROXIED=true` is available later; leave it false until Google has issued the managed certificate. Copy `infra/terraform/backend.hcl.example` and `infra/terraform/terraform.tfvars.example` if you init by hand. Do not commit `backend.hcl` or `terraform.tfvars`.
+
+The first apply writes `replace-me` secret versions and then ignores `secret_data`. Rotate with `gcloud secrets versions add` so a later apply does not put the placeholder back. After DNS is serving, check:
+
+```bash
+curl -fsS https://research.ai4pbd.com/api/health
+```
+
+Register `https://research.ai4pbd.com/api/auth/google/callback` as the Google OAuth redirect, and `https://research.ai4pbd.com/api/billing/webhooks/polar` as the Polar webhook. The API itself is not public: `paperloom-web` calls it with a Google identity token. Verify the domain on the GCP project before the first domain-mapping apply if Cloud Run reports that it is not verified.
+
+The stack is Cloud Run (`min_instances = 0`, 300s timeout), Firestore Native, a private papers bucket, a Cloud KMS envelope key, and Secret Manager. Nothing in CI applies it.
 
 ## Roadmap
 

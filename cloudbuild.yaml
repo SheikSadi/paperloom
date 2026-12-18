@@ -1,0 +1,24 @@
+# Build one PaperLoom image and push the tag Cloud Build was given.
+# scripts/deploy-gcp.sh sets _IMAGE to a git SHA tag, never :latest.
+substitutions:
+  _IMAGE: ""
+  _DOCKERFILE: Dockerfile
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - -f
+      - ${_DOCKERFILE}
+      - -t
+      - ${_IMAGE}
+      - .
+
+images:
+  - ${_IMAGE}
+
+timeout: 1800s
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  machineType: E2_HIGHCPU_8

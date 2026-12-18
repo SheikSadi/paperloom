@@ -29,6 +29,16 @@ resource "google_cloud_run_v2_service" "api" {
           cpu    = "1"
           memory = "1Gi"
         }
+        startup_cpu_boost = true
+      }
+
+      startup_probe {
+        timeout_seconds   = 2
+        period_seconds    = 5
+        failure_threshold = 12
+        http_get {
+          path = "/healthz"
+        }
       }
 
       env {
@@ -37,6 +47,10 @@ resource "google_cloud_run_v2_service" "api" {
       }
       env {
         name  = "GCP_PROJECT"
+        value = var.project_id
+      }
+      env {
+        name  = "GCP_PROJECT_ID"
         value = var.project_id
       }
       env {
@@ -50,6 +64,18 @@ resource "google_cloud_run_v2_service" "api" {
       env {
         name  = "KMS_KEY"
         value = google_kms_crypto_key.byok.id
+      }
+      env {
+        name  = "KMS_KEY_RESOURCE"
+        value = google_kms_crypto_key.byok.id
+      }
+      env {
+        name  = "PUBLIC_APP_URL"
+        value = "https://${var.domain}"
+      }
+      env {
+        name  = "CORS_ORIGINS"
+        value = "https://${var.domain}"
       }
       env {
         name  = "FREE_DAILY_MANAGED_TURNS"
@@ -140,6 +166,12 @@ resource "google_cloud_run_v2_service" "api" {
     google_secret_manager_secret_iam_member.api_internal_auth,
     google_kms_crypto_key_iam_member.api_byok,
     google_project_iam_member.api_vertex,
+    google_project_iam_member.api_firestore,
+    google_storage_bucket_iam_member.api_papers,
+    google_project_iam_member.api_logging,
+    google_firestore_database.paperloom,
+    google_firestore_index.chunk_embedding,
+    google_storage_bucket.papers,
   ]
 }
 
@@ -171,10 +203,24 @@ resource "google_cloud_run_v2_service" "web" {
           cpu    = "1"
           memory = "512Mi"
         }
+        startup_cpu_boost = true
+      }
+
+      startup_probe {
+        timeout_seconds   = 2
+        period_seconds    = 5
+        failure_threshold = 12
+        http_get {
+          path = "/api/health"
+        }
       }
 
       env {
         name  = "API_URL"
+        value = google_cloud_run_v2_service.api.uri
+      }
+      env {
+        name  = "PAPERLOOM_API_URL"
         value = google_cloud_run_v2_service.api.uri
       }
       env {
@@ -183,6 +229,14 @@ resource "google_cloud_run_v2_service" "web" {
       }
       env {
         name  = "AUTH_URL"
+        value = "https://${var.domain}"
+      }
+      env {
+        name  = "AUTH_ORIGIN"
+        value = "https://${var.domain}"
+      }
+      env {
+        name  = "PAPERLOOM_PUBLIC_URL"
         value = "https://${var.domain}"
       }
       env {
@@ -223,5 +277,27 @@ resource "google_cloud_run_v2_service" "web" {
     google_secret_manager_secret_iam_member.web_internal_auth,
     google_secret_manager_secret_iam_member.web_oauth_client_id,
     google_secret_manager_secret_iam_member.web_oauth_client_secret,
+  ]
+}
+
+# Google-managed certificate. Cloudflare must CNAME the hostname to
+# ghs.googlehosted.com with proxied = false until this certificate is issued.
+resource "google_cloud_run_domain_mapping" "web" {
+  project  = var.project_id
+  location = var.region
+  name     = var.domain
+
+  metadata {
+    namespace = var.project_id
+  }
+
+  spec {
+    route_name = google_cloud_run_v2_service.web.name
+  }
+
+  depends_on = [
+    google_project_service.services,
+    google_cloud_run_v2_service.web,
+    google_cloud_run_v2_service_iam_member.web_public,
   ]
 }

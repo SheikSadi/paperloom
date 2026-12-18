@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,14 +11,21 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     storage: str = "local"
     data_dir: Path = Path("./data")
-    gcp_project: str = "sheiksadi-dev"
+    gcp_project: str = Field(
+        default="sheiksadi-dev",
+        validation_alias=AliasChoices("gcp_project", "GCP_PROJECT", "GCP_PROJECT_ID"),
+    )
     gcp_region: str = "us-central1"
     gcs_bucket: str = ""
-    kms_key: str = ""
+    kms_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("kms_key", "KMS_KEY", "KMS_KEY_RESOURCE"),
+    )
     firestore_database: str = "(default)"
     internal_auth_secret: str = ""
     cors_origins: str = "http://localhost:3000"

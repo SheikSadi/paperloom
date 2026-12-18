@@ -17,7 +17,7 @@ _PUBLIC_PATHS = {
     "/api/billing/webhooks/polar",
     "/api/billing/polar/webhook",
 }
-_OPEN_PATHS = {"/health", "/docs", "/redoc", "/openapi.json"}
+_OPEN_PATHS = {"/health", "/healthz", "/docs", "/redoc", "/openapi.json"}
 
 
 class InternalAuthMiddleware:

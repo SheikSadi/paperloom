@@ -2,3 +2,7 @@ node_modules
 .next
 public/pdf.worker.min.mjs
 *.tsbuildinfo
+.git
+.env
+.env.*
+!.env.example

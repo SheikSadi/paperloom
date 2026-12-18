@@ -1,5 +1,42 @@
-project_id     = "sheiksadi-dev"
-region         = "us-central1"
-min_instances  = 0
-max_instances  = 4
-domain         = "research.ai4pbd.com"
+# Example values for sheiksadi-dev / us-central1 / research.ai4pbd.com.
+# Copy to terraform.tfvars for a manual apply. terraform.tfvars is gitignored.
+# Do not put API keys, OAuth secrets, or the Cloudflare token in this file.
+# scripts/deploy-gcp.sh passes the project, region, domain, and image digests
+# on the command line and reads Cloudflare credentials from the environment.
+
+project_id = "sheiksadi-dev"
+region     = "us-central1"
+domain     = "research.ai4pbd.com"
+
+min_instances = 0
+max_instances = 4
+
+# Leave these unset when using scripts/deploy-gcp.sh. A floating :latest tag
+# is not a deploy target. The script pins api_image and web_image to digests.
+# api_image = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/api@sha256:..."
+# web_image = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/web@sha256:..."
+
+allow_unauthenticated_web = true
+allow_unauthenticated_api = false
+
+# Placeholder only. Set the real client with
+#   TF_VAR_google_oauth_client_id
+#   TF_VAR_google_oauth_client_secret
+# Terraform stores the first version and then ignores secret_data, so rotate
+# later with `gcloud secrets versions add`, not by editing this file.
+google_oauth_client_id = "replace-me"
+
+free_daily_managed_turns      = 20
+allowlist_daily_managed_turns = 200
+allowed_gemini_emails         = ""
+admin_emails                  = ""
+managed_margin_pct            = 25
+gemini_max_output_tokens      = 4096
+firestore_vector_dimension    = 768
+
+# Cloudflare DNS is a separate stack (infra/terraform/dns).
+#   TF_VAR_cloudflare_api_token   DNS edit on the ai4pbd.com zone
+#   TF_VAR_cloudflare_zone_id     zone id for ai4pbd.com
+#   hostname = "research"
+#   target   = "ghs.googlehosted.com"
+#   proxied  = false   # required while Google issues the managed certificate
