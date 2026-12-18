@@ -22,6 +22,9 @@ async def test_upload_settings_and_blocked_smoke(tmp_path) -> None:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             health = await client.get("/health")
             assert health.json()["storage"] == "local"
+            healthz = await client.get("/healthz")
+            assert healthz.status_code == 200
+            assert healthz.json()["ok"] is True
 
             uploaded = await client.post(
                 "/api/papers/upload",

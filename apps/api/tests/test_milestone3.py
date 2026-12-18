@@ -5,7 +5,10 @@ import base64
 import hashlib
 import hmac
 import json
+import os
+import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +25,7 @@ from app.billing.providers.polar import (
     apply_polar_event,
     create_polar_checkout,
     polar_api_base,
+    subscription_event_time,
     verify_polar_webhook,
 )
 from app.billing.secrets import is_configured_secret
@@ -347,6 +351,45 @@ async def test_reconcile_charges_extra_only_up_to_the_balance() -> None:
     settled = await ledger.reconcile_reservation("user-a", "r_extra0000000001", 200, {"model": "gemini-2.5-pro"})
     assert settled["charged_microusd"] == 100
     assert backend.docs["users/user-a"]["credit_balance_microusd"] == 0
+
+
+def test_naive_iso_modified_at_is_utc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """modified_at / updated_at without an offset are UTC, not server local time."""
+
+    previous = os.environ.get("TZ")
+    monkeypatch.setenv("TZ", "Pacific/Auckland")
+    time.tzset()
+    try:
+        naive = "2026-01-02T03:04:05"
+        expected = int(datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc).timestamp())
+        local = int(datetime.fromisoformat(naive).timestamp())
+        assert local != expected
+        assert subscription_event_time({"modified_at": naive}, None) == expected
+        assert subscription_event_time({"updated_at": naive}, None) == expected
+        assert subscription_event_time({"modified_at": "2026-01-02T03:04:05Z"}, None) == expected
+        assert subscription_event_time({"updated_at": "2026-01-02T03:04:05+00:00"}, None) == expected
+    finally:
+        if previous is None:
+            monkeypatch.delenv("TZ", raising=False)
+        else:
+            monkeypatch.setenv("TZ", previous)
+        time.tzset()
+
+
+def test_settings_accept_gcp_project_id_and_kms_key_resource(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GCP_PROJECT", raising=False)
+    monkeypatch.delenv("KMS_KEY", raising=False)
+    monkeypatch.setenv("GCP_PROJECT_ID", "alias-project")
+    monkeypatch.setenv("KMS_KEY_RESOURCE", "projects/alias-project/locations/us-central1/keyRings/paperloom/cryptoKeys/byok")
+    settings = Settings(_env_file=None)
+    assert settings.gcp_project == "alias-project"
+    assert settings.kms_key.endswith("/byok")
+
+    monkeypatch.setenv("GCP_PROJECT", "primary-project")
+    monkeypatch.setenv("KMS_KEY", "projects/primary-project/locations/us-central1/keyRings/paperloom/cryptoKeys/byok")
+    primary = Settings(_env_file=None)
+    assert primary.gcp_project == "primary-project"
+    assert primary.kms_key.startswith("projects/primary-project/")
 
 
 def test_polar_signature_rejects_bad_stale_and_empty_secrets() -> None:

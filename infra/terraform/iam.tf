@@ -1,13 +1,43 @@
+data "google_project" "current" {
+  project_id = var.project_id
+}
+
 resource "google_service_account" "api" {
   project      = var.project_id
   account_id   = "paperloom-api"
   display_name = "PaperLoom API"
+
+  depends_on = [time_sleep.after_apis]
 }
 
 resource "google_service_account" "web" {
   project      = var.project_id
   account_id   = "paperloom-web"
   display_name = "PaperLoom web"
+
+  depends_on = [time_sleep.after_apis]
+}
+
+# Cloud Build's default builder pushes the git-SHA images. It is not a runtime
+# identity and is not granted access to the Terraform state bucket.
+resource "google_project_iam_member" "cloudbuild_artifact_registry" {
+  project = var.project_id
+  role    = "roles/artifactregistry.writer"
+  member  = "serviceAccount:${data.google_project.current.number}@cloudbuild.gserviceaccount.com"
+
+  depends_on = [time_sleep.after_apis]
+}
+
+resource "google_project_iam_member" "api_logging" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.api.email}"
+}
+
+resource "google_project_iam_member" "web_logging" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.web.email}"
 }
 
 resource "google_project_iam_member" "api_firestore" {

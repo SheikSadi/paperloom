@@ -10,5 +10,5 @@ resource "google_storage_bucket" "papers" {
     enabled = true
   }
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }

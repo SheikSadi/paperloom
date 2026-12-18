@@ -15,7 +15,16 @@ export function isGcp(storage = process.env.STORAGE): boolean {
 }
 
 export function authOrigin(): string {
-  return (process.env.AUTH_URL || "http://localhost:3000").replace(/\/$/, "");
+  return (
+    process.env.AUTH_URL ||
+    process.env.AUTH_ORIGIN ||
+    process.env.PAPERLOOM_PUBLIC_URL ||
+    "http://localhost:3000"
+  ).replace(/\/$/, "");
+}
+
+export function apiBaseUrl(): string {
+  return (process.env.API_URL || process.env.PAPERLOOM_API_URL || "http://localhost:8000").replace(/\/$/, "");
 }
 
 export function safeNext(value: string | null | undefined): string {

@@ -114,6 +114,9 @@ async def test_hosted_routes_require_the_user_token(tmp_path, monkeypatch: pytes
             health = await client.get("/health")
             assert health.status_code == 200
             assert health.json()["storage"] == "gcp"
+            healthz = await client.get("/healthz")
+            assert healthz.status_code == 200
+            assert healthz.json()["ok"] is True
 
             denied = await client.get("/api/papers", headers={"Authorization": "Bearer browser-token"})
             assert denied.status_code == 401

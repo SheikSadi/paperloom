@@ -19,5 +19,7 @@ coverage/
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+backend.hcl
+crash.log
 apps/web/public/pdf.worker.min.mjs
 *.tsbuildinfo

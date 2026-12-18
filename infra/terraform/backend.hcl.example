@@ -1,0 +1,11 @@
+# Partial backend config for infra/terraform.
+# scripts/deploy-gcp.sh passes these flags itself. Copy this file to
+# backend.hcl only for a manual init. backend.hcl is gitignored.
+# The bucket name is not a secret. Do not put credentials in this file.
+#
+#   terraform init -backend-config=backend.hcl
+#
+# DNS (infra/terraform/dns) uses the same bucket and prefix paperloom/dns.
+
+bucket = "sheiksadi-dev-paperloom-tfstate"
+prefix = "paperloom/gcp"

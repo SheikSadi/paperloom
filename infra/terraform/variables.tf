@@ -23,15 +23,15 @@ variable "max_instances" {
 }
 
 variable "api_image" {
-  description = "Artifact Registry image for the FastAPI service."
+  description = "Artifact Registry image for the FastAPI service. scripts/deploy-gcp.sh passes the digest of the git SHA tag. Do not deploy a floating :latest tag."
   type        = string
-  default     = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/api:latest"
+  default     = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/api:unset"
 }
 
 variable "web_image" {
-  description = "Artifact Registry image for the Next.js service."
+  description = "Artifact Registry image for the Next.js service. scripts/deploy-gcp.sh passes the digest of the git SHA tag. Do not deploy a floating :latest tag."
   type        = string
-  default     = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/web:latest"
+  default     = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/web:unset"
 }
 
 variable "allow_unauthenticated_web" {

@@ -38,6 +38,10 @@ The hosted desk, for people who do not bring a key. The code is in the tree. Do 
 - Quotas on top of the Firestore usage log. Gemini itself is already callable on the hosted desk.
 - Keep BYOK available on the same deployment. Managed and BYOK must not share secret storage.
 
+## Production deploy
+
+`scripts/deploy-gcp.sh` builds the two images with Cloud Build and applies `infra/terraform` plus the Cloudflare module for `research.ai4pbd.com`. `STORAGE=local` stays the offline path. See the README for the exact commands. That apply is not part of CI.
+
 ## Milestone 4 — Library and reading tools
 
 Features that sit on top of a paper that is already ingested.

@@ -7,7 +7,8 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
     PYTHONUNBUFFERED=1 \
     STORAGE=local \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    PORT=8080
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gosu \
@@ -24,6 +25,8 @@ RUN chmod 755 /entrypoint.sh \
     && chown -R paperloom:paperloom /app
 ENV PATH="/app/.venv/bin:$PATH"
 
-EXPOSE 8000
+EXPOSE 8080
+# Start as root only long enough for the entrypoint to chown the local data
+# volume. It then execs uvicorn as paperloom, which is the Cloud Run process.
 ENTRYPOINT ["/entrypoint.sh"]
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}"]

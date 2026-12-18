@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resetIdentityCache } from "./gcp-identity";
 import { ISSUER, SESSION_AUDIENCE, signJwt, signUserToken, verifyJwt } from "./jwt";
-import { googleProfileAllowed, readOAuthState, readSessionToken, validUid } from "./session";
+import { apiBaseUrl, authOrigin, googleProfileAllowed, readOAuthState, readSessionToken, validUid } from "./session";
 import { UpstreamAuthError, buildUpstreamHeaders } from "./upstream";
 
 const VECTOR =
@@ -170,6 +170,34 @@ test("google profiles must have a verified email", () => {
   assert.equal(googleProfileAllowed({ sub: "1042", email_verified: false }), false);
   assert.equal(googleProfileAllowed({ sub: "1042" }), false);
   assert.equal(googleProfileAllowed({ sub: "alice/threads", email_verified: true }), false);
+});
+
+test("hosted URLs accept the Cloud Run env names", () => {
+  const previous = {
+    API_URL: process.env.API_URL,
+    PAPERLOOM_API_URL: process.env.PAPERLOOM_API_URL,
+    AUTH_URL: process.env.AUTH_URL,
+    AUTH_ORIGIN: process.env.AUTH_ORIGIN,
+    PAPERLOOM_PUBLIC_URL: process.env.PAPERLOOM_PUBLIC_URL,
+  };
+  delete process.env.API_URL;
+  delete process.env.AUTH_URL;
+  delete process.env.AUTH_ORIGIN;
+  process.env.PAPERLOOM_API_URL = "https://paperloom-api.example.run.app/";
+  process.env.PAPERLOOM_PUBLIC_URL = "https://research.ai4pbd.com/";
+  assert.equal(apiBaseUrl(), "https://paperloom-api.example.run.app");
+  assert.equal(authOrigin(), "https://research.ai4pbd.com");
+  process.env.AUTH_ORIGIN = "https://research.ai4pbd.com";
+  delete process.env.PAPERLOOM_PUBLIC_URL;
+  assert.equal(authOrigin(), "https://research.ai4pbd.com");
+  process.env.AUTH_URL = "http://127.0.0.1:3000";
+  process.env.API_URL = "http://localhost:8000";
+  assert.equal(authOrigin(), "http://127.0.0.1:3000");
+  assert.equal(apiBaseUrl(), "http://localhost:8000");
+  for (const [key, value] of Object.entries(previous)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
 });
 
 test("sign-out redirects with 303", async () => {

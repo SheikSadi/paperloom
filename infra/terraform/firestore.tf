@@ -4,7 +4,7 @@ resource "google_firestore_database" "paperloom" {
   location_id = var.region
   type        = "FIRESTORE_NATIVE"
 
-  depends_on = [google_project_service.services]
+  depends_on = [time_sleep.after_apis]
 }
 
 # Collection-group index so find_nearest can run on papers/{paper_id}/chunks.
