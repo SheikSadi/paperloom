@@ -132,7 +132,7 @@ export function googleAuthUrl(challenge: string, state: string): string {
 }
 
 export function validUid(value: unknown): value is string {
-  return typeof value === "string" && UID.test(value);
+  return typeof value === "string" && value !== "." && value !== ".." && UID.test(value);
 }
 
 export function googleProfileAllowed<T extends { sub?: unknown; email_verified?: unknown }>(

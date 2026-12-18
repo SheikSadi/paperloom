@@ -21,6 +21,7 @@ import httpx
 from app.billing.catalog import Catalog, CatalogItem
 from app.billing.errors import BillingError
 from app.billing.plans import PAID_PLANS
+from app.billing.secrets import is_configured_secret
 from app.security.http import ssrf_async_client
 
 TOLERANCE_SECONDS = 300
@@ -79,7 +80,7 @@ def verify_polar_webhook(
 ) -> dict[str, Any]:
     """Return the JSON event after the signature and timestamp check."""
 
-    if not (secret or "").strip():
+    if not is_configured_secret(secret):
         raise WebhookVerificationError(503, "POLAR_WEBHOOK_SECRET is not configured.")
     webhook_id = _header(headers, "webhook-id")
     timestamp = _header(headers, "webhook-timestamp")
@@ -109,6 +110,7 @@ def verify_polar_webhook(
     if not isinstance(payload, dict):
         raise WebhookVerificationError(400, "Polar webhook body was not JSON.")
     payload["_webhook_id"] = webhook_id
+    payload["_webhook_timestamp"] = issued
     return payload
 
 
@@ -162,7 +164,7 @@ async def create_polar_checkout(
     success_url: str | None,
     client: Any | None = None,
 ) -> str:
-    if not (access_token or "").strip():
+    if not is_configured_secret(access_token):
         raise BillingError(503, "POLAR_ACCESS_TOKEN is not configured.")
     if not item.product_id:
         raise BillingError(503, "That pack is not configured for checkout.")
@@ -258,6 +260,11 @@ async def apply_polar_event(ledger: Any, event: dict[str, Any], catalog: Catalog
         # Each delivery has its own webhook id so a later cancel still applies.
         # A replay of the same delivery hits the same key.
         key_source = webhook_id or f"{event_type}-{sub_id}-{status}"
+        event_time = event.get("_webhook_timestamp")
+        try:
+            event_unix = int(event_time) if event_time is not None else None
+        except (TypeError, ValueError):
+            event_unix = None
         result = await ledger.update_subscription(
             uid,
             plan,
@@ -265,8 +272,9 @@ async def apply_polar_event(ledger: Any, event: dict[str, Any], catalog: Catalog
             customer_id,
             period_end,
             idempotency_key("polar-sub", key_source),
+            event_time=event_unix,
         )
-        result["applied"] = True
+        result["applied"] = not bool(result.get("ignored"))
         return result
     if webhook_id and uid:
         await ledger.grant_credits(

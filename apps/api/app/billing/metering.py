@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from app.agent.access import turn_billing_mode
 from app.agent.react import MAX_STEPS
 from app.billing.errors import InsufficientCredits
+from app.billing.secrets import is_configured_secret
 from app.security.identity import require_uid
 
 # Google list prices, micro-USD per 1M tokens: (input, output).
@@ -30,7 +31,7 @@ MAX_GRANT_MICROUSD = 2_000_000_000
 def prices_from_settings(settings: object) -> dict[str, tuple[int, int]]:
     prices = dict(DEFAULT_TOKEN_PRICES)
     raw = str(getattr(settings, "gemini_price_json", "") or "").strip()
-    if not raw or raw == "replace-me":
+    if not is_configured_secret(raw):
         return prices
     try:
         loaded = json.loads(raw)
@@ -141,6 +142,63 @@ async def platform_tools(services: object) -> tuple[bool, bool]:
             return False
 
     return await _is_platform("exa.api_key"), await _is_platform("x.bearer_token")
+
+
+SMOKE_INPUT_TOKENS = 1024
+SMOKE_OUTPUT_TOKENS = 16
+
+
+def estimate_smoke_microusd(
+    model: str,
+    *,
+    margin_pct: int,
+    prices: dict[str, tuple[int, int]] | None = None,
+) -> int:
+    """Cost of one short smoke completion. At least one micro-USD so it is never free."""
+
+    return max(
+        1,
+        token_cost_microusd(
+            model,
+            SMOKE_INPUT_TOKENS,
+            SMOKE_OUTPUT_TOKENS,
+            margin_pct=margin_pct,
+            prices=prices,
+        ),
+    )
+
+
+async def open_smoke_reservation(services: object, model: str) -> str | None:
+    """Reserve a small smoke-test cost for credit-backed accounts.
+
+    Free-quota and allowlist smokes return None. A balance below the estimate
+    raises HTTP 402 before Vertex is called.
+    """
+
+    if turn_billing_mode.get() != "credits":
+        return None
+    settings = getattr(services, "settings", None)
+    billing = getattr(services, "billing", None)
+    reserve = getattr(billing, "reserve_credits", None)
+    if settings is None or reserve is None:
+        raise HTTPException(status_code=503, detail="Managed billing is not available.")
+    amount = estimate_smoke_microusd(
+        model,
+        margin_pct=int(getattr(settings, "managed_margin_pct", 25)),
+        prices=prices_from_settings(settings),
+    )
+    from uuid import uuid4
+
+    reservation_id = f"r_{uuid4().hex[:16]}"
+    uid = require_uid()
+    try:
+        await reserve(uid, amount, reservation_id, "managed_smoke")
+    except InsufficientCredits as exc:
+        raise HTTPException(
+            status_code=402,
+            detail="Not enough credits for a managed smoke test. Add credits in Settings.",
+        ) from exc
+    return reservation_id
 
 
 async def open_credit_reservation(services: object, model: str) -> str | None:

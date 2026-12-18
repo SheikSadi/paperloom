@@ -139,4 +139,5 @@ class BillingLedger(Protocol):
         billing_customer_id: str,
         current_period_end: str | None,
         idempotency_key: str,
+        event_time: int | None = None,
     ) -> dict[str, Any]: ...

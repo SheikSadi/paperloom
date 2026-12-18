@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resetIdentityCache } from "./gcp-identity";
-import { forwardPolarWebhook } from "./polar-webhook";
+import { forwardPolarWebhook, MAX_WEBHOOK_BYTES } from "./polar-webhook";
 
 function jwtWithExp(exp: number): string {
   const body = Buffer.from(JSON.stringify({ exp })).toString("base64url");
@@ -96,4 +96,69 @@ test("hosted polar webhook adds the identity token and still drops the session",
   assert.equal(upstreamCookie, null);
   assert.equal(upstreamUser, null);
   assert.equal(upstreamAuth, `Bearer ${identity}`);
+});
+
+test("polar webhook rejects a body larger than 1 MB before forwarding", async () => {
+  let called = false;
+  const response = await forwardPolarWebhook({
+    request: new Request("http://localhost/api/billing/webhooks/polar", {
+      method: "POST",
+      headers: { "content-type": "application/json", "webhook-id": "msg_12345678" },
+      body: "x".repeat(MAX_WEBHOOK_BYTES + 1),
+    }),
+    apiUrl: "http://127.0.0.1:9",
+    storage: "local",
+    fetchImpl: async () => {
+      called = true;
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(called, false);
+  assert.equal(response.status, 413);
+  const body = (await response.json()) as { detail: string };
+  assert.match(body.detail, /too large/);
+});
+
+test("polar webhook turns an upstream failure into 502", async () => {
+  const response = await forwardPolarWebhook({
+    request: new Request("http://localhost/api/billing/webhooks/polar", {
+      method: "POST",
+      headers: { "content-type": "application/json", "webhook-id": "msg_12345678" },
+      body: "{}",
+    }),
+    apiUrl: "http://127.0.0.1:9",
+    storage: "local",
+    fetchImpl: async () => {
+      throw new Error("connection refused");
+    },
+  });
+  assert.equal(response.status, 502);
+  const body = (await response.json()) as { detail: string };
+  assert.match(body.detail, /billing API/);
+});
+
+test("hosted polar webhook turns a metadata failure into 503", async () => {
+  resetIdentityCache();
+  let upstream = false;
+  const response = await forwardPolarWebhook({
+    request: new Request("http://localhost/api/billing/webhooks/polar", {
+      method: "POST",
+      headers: { "content-type": "application/json", "webhook-id": "msg_12345678" },
+      body: "{}",
+    }),
+    apiUrl: "https://paperloom-api.example.run.app",
+    storage: "gcp",
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.includes("metadata.google.internal")) {
+        throw new Error("metadata down");
+      }
+      upstream = true;
+      return new Response("{}", { status: 200 });
+    },
+  });
+  assert.equal(upstream, false);
+  assert.equal(response.status, 503);
+  const body = (await response.json()) as { detail: string };
+  assert.match(body.detail, /authorize/);
 });

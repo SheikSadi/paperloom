@@ -84,7 +84,7 @@ variable "allowlist_daily_managed_turns" {
 }
 
 variable "admin_emails" {
-  description = "Comma-separated emails that may approve a bKash or Nagad top-up. ALLOWED_GEMINI_EMAILS can also approve."
+  description = "Comma-separated emails that may approve a bKash or Nagad top-up. Empty allows nobody. ALLOWED_GEMINI_EMAILS does not grant this."
   type        = string
   default     = ""
 }

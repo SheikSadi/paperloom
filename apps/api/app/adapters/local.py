@@ -661,6 +661,7 @@ class NoOpBillingLedger:
         self._trx: set[str] = set()
         self._plan = "local"
         self._status = "none"
+        self._subscription_updated_at: int | None = None
 
     async def record(self, event: UsageEvent) -> None:
         self._events.append(event)
@@ -815,6 +816,7 @@ class NoOpBillingLedger:
         billing_customer_id: str,
         current_period_end: str | None,
         idempotency_key: str,
+        event_time: int | None = None,
     ) -> dict:
         del uid, billing_customer_id, current_period_end
         if idempotency_key in self._subscriptions:
@@ -823,15 +825,31 @@ class NoOpBillingLedger:
                 "subscription_status": self._status,
                 "idempotent": True,
             }
+        if (
+            event_time is not None
+            and self._subscription_updated_at is not None
+            and int(event_time) < self._subscription_updated_at
+        ):
+            self._subscriptions[idempotency_key] = {"ignored": True}
+            return {
+                "plan": self._plan,
+                "subscription_status": self._status,
+                "idempotent": False,
+                "ignored": True,
+            }
         self._subscriptions[idempotency_key] = {"plan": plan, "subscription_status": subscription_status}
         self._plan = plan
         self._status = subscription_status
+        if event_time is not None:
+            self._subscription_updated_at = int(event_time)
         return {"plan": plan, "subscription_status": subscription_status, "idempotent": False}
 
     async def create_topup(self, uid: str, **fields) -> dict:
         from uuid import uuid4
 
-        claim = f"{fields.get('provider')}_{fields.get('trx_id')}"
+        trx = str(fields.get("trx_id") or "").strip().upper()
+        fields = {**fields, "trx_id": trx}
+        claim = f"{fields.get('provider')}_{trx}"
         if claim in self._trx:
             from app.billing.errors import BillingError
 

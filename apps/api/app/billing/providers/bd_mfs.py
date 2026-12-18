@@ -41,7 +41,7 @@ def validate_topup(
         raise BillingError(400, "Amount must be a whole number of BDT.") from exc
     if amount < MIN_BDT or amount > MAX_BDT:
         raise BillingError(400, f"Amount must be between {MIN_BDT} and {MAX_BDT} BDT.")
-    trx = (trx_id or "").strip()
+    trx = (trx_id or "").strip().upper()
     if not _TRX.fullmatch(trx):
         raise BillingError(400, "TrxID must be 8 to 32 letters or digits.")
     number = (sender or "").strip().replace(" ", "")

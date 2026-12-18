@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resetIdentityCache } from "./gcp-identity";
 import { signJwt, signUserToken, verifyJwt } from "./jwt";
-import { googleProfileAllowed, readOAuthState } from "./session";
+import { googleProfileAllowed, readOAuthState, validUid } from "./session";
 import { UpstreamAuthError, buildUpstreamHeaders } from "./upstream";
 
 const VECTOR =
@@ -114,6 +114,14 @@ test("jwt helpers reject an empty secret", () => {
     if (previous === undefined) delete process.env.INTERNAL_AUTH_SECRET;
     else process.env.INTERNAL_AUTH_SECRET = previous;
   }
+});
+
+test("dot uids are rejected", () => {
+  assert.equal(validUid("."), false);
+  assert.equal(validUid(".."), false);
+  assert.equal(validUid("1042"), true);
+  assert.equal(googleProfileAllowed({ sub: ".", email_verified: true }), false);
+  assert.equal(googleProfileAllowed({ sub: "..", email_verified: true }), false);
 });
 
 test("google profiles must have a verified email", () => {

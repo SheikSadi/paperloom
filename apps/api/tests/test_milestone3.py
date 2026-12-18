@@ -14,10 +14,18 @@ from httpx import ASGITransport, AsyncClient
 from app.adapters.gcp import FirestoreStore, KmsEnvelopeCipher, PAID_PLANS
 from app.agent.access import ManagedAccessError
 from app.agent.llm import ManagedGeminiClient, ManagedGeminiProvider
-from app.billing.errors import InsufficientCredits
+from app.billing.errors import BillingError, InsufficientCredits
 from app.billing.ledger import FirestoreBillingLedger
-from app.billing.metering import actual_turn_microusd, estimate_turn_microusd
-from app.billing.providers.polar import create_polar_checkout, polar_api_base, verify_polar_webhook
+from app.billing.metering import actual_turn_microusd, estimate_smoke_microusd, estimate_turn_microusd
+from app.billing.providers.polar import (
+    apply_polar_event,
+    create_polar_checkout,
+    polar_api_base,
+    verify_polar_webhook,
+)
+from app.billing.secrets import is_configured_secret
+from app.billing.catalog import load_catalog
+from app.security.smoke import SmokeResult
 from app.config import Settings
 from app.factory import Services
 from app.main import create_app
@@ -784,3 +792,524 @@ async def test_chat_meters_free_quota_credits_and_refunds(tmp_path, monkeypatch:
             )
             assert byok.status_code == 200
             assert byok.status_code != 402
+
+
+def test_replace_me_is_not_a_configured_secret() -> None:
+    assert is_configured_secret(None) is False
+    assert is_configured_secret("") is False
+    assert is_configured_secret("  replace-me  ") is False
+    assert is_configured_secret("Replace-Me") is False
+    assert is_configured_secret("whsec_real") is True
+    catalog = load_catalog("Replace-Me")
+    assert catalog.get("pack_5") is not None
+    assert catalog.get("pack_5").product_id == ""
+
+
+def test_replace_me_webhook_and_checkout_fail_closed() -> None:
+    body = b'{"type":"order.paid","data":{"id":"order_12345678"}}'
+    headers = {
+        "webhook-id": "msg_12345678",
+        "webhook-timestamp": "1700000000",
+        "webhook-signature": "v1,AAAA",
+    }
+    with pytest.raises(Exception) as webhook:
+        verify_polar_webhook(body, headers, "replace-me", now=1_700_000_000)
+    assert webhook.value.status_code == 503
+    with pytest.raises(Exception) as spaced:
+        verify_polar_webhook(body, headers, "  Replace-Me ", now=1_700_000_000)
+    assert spaced.value.status_code == 503
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.called = False
+
+        async def post(self, *args, **kwargs):
+            self.called = True
+            raise AssertionError("checkout must not call Polar")
+
+        async def aclose(self) -> None:
+            return None
+
+    from app.billing.catalog import CatalogItem
+
+    client = FakeClient()
+    item = CatalogItem("pack_5", "credits", "$5", 5_000_000, "prod_pack_5", "free")
+
+    async def _run() -> None:
+        with pytest.raises(BillingError) as checkout:
+            await create_polar_checkout(
+                access_token="replace-me",
+                api_base="https://api.polar.sh",
+                item=item,
+                uid="user-a",
+                success_url="https://research.ai4pbd.com/settings#billing",
+                client=client,
+            )
+        assert checkout.value.status_code == 503
+
+    asyncio.run(_run())
+    assert client.called is False
+
+
+@pytest.mark.asyncio
+async def test_out_of_order_subscription_webhooks_keep_the_newer_state() -> None:
+    backend = MemoryFirestore()
+    ledger = FirestoreBillingLedger(backend)
+    catalog = load_catalog(CATALOG)
+    data = {
+        "id": "sub_12345678",
+        "product_id": "prod_managed",
+        "metadata": {"uid": "user-a"},
+        "customer_id": "cus_1",
+    }
+    active = await apply_polar_event(
+        ledger,
+        {
+            "type": "subscription.active",
+            "data": {**data, "status": "active"},
+            "_webhook_id": "msg_subactive1",
+            "_webhook_timestamp": 2_000,
+        },
+        catalog,
+    )
+    assert active["applied"] is True
+    assert backend.docs["users/user-a"]["plan"] == "managed"
+    assert backend.docs["users/user-a"]["subscription_updated_at"] == 2_000
+    stale = await apply_polar_event(
+        ledger,
+        {
+            "type": "subscription.canceled",
+            "data": {**data, "status": "canceled"},
+            "_webhook_id": "msg_subcancel0",
+            "_webhook_timestamp": 1_000,
+        },
+        catalog,
+    )
+    assert stale["applied"] is False
+    assert backend.docs["users/user-a"]["plan"] == "managed"
+    assert backend.docs["users/user-a"]["subscription_updated_at"] == 2_000
+    fresh = await apply_polar_event(
+        ledger,
+        {
+            "type": "subscription.canceled",
+            "data": {**data, "status": "canceled"},
+            "_webhook_id": "msg_subcancel2",
+            "_webhook_timestamp": 3_000,
+        },
+        catalog,
+    )
+    assert fresh["applied"] is True
+    assert backend.docs["users/user-a"]["plan"] == "free"
+    assert backend.docs["users/user-a"]["subscription_status"] == "canceled"
+    assert backend.docs["users/user-a"]["subscription_updated_at"] == 3_000
+
+
+@pytest.mark.asyncio
+async def test_trx_id_uniqueness_is_case_insensitive(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    ledger = FirestoreBillingLedger(backend)
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        admin_emails="admin@example.com",
+        gcs_bucket="papers",
+        kms_key=KEK,
+        bdt_per_usd=120,
+    )
+    services = Services(
+        settings=settings,
+        store=FirestoreStore(backend),
+        blobs=_Blobs(),
+        vault=_Vault("gemini-2.5-flash"),
+        billing=ledger,
+        billing_enabled=True,
+    )
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            first = await client.post(
+                "/api/billing/bd-topup",
+                headers=headers,
+                json={"provider": "bkash", "amount_bdt": 120, "trx_id": "ab12cd34ef", "sender": ""},
+            )
+            assert first.status_code == 200
+            second = await client.post(
+                "/api/billing/bd-topup",
+                headers=headers,
+                json={"provider": "bkash", "amount_bdt": 120, "trx_id": "AB12CD34EF", "sender": ""},
+            )
+            assert second.status_code == 409
+    stored = [data for key, data in backend.docs.items() if "/topup_requests/" in key]
+    assert stored[0]["trx_id"] == "AB12CD34EF"
+
+
+@pytest.mark.asyncio
+async def test_gemini_allowlist_cannot_approve_topups(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        allowed_gemini_emails="ada@example.com",
+        admin_emails="",
+        gcs_bucket="papers",
+        kms_key=KEK,
+    )
+    services = Services(
+        settings=settings,
+        store=FirestoreStore(backend),
+        blobs=_Blobs(),
+        vault=_Vault("gemini-2.5-flash"),
+        billing=FirestoreBillingLedger(backend),
+        billing_enabled=True,
+    )
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "ada", "ada@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            denied = await client.post(
+                "/api/billing/admin/approve-topup",
+                headers=headers,
+                json={"uid": "user-a", "request_id": "tu_0123456789abcdef"},
+            )
+            assert denied.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_credit_smoke_test_is_metered(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    backend.docs["users/user-a"] = {"uid": "user-a", "plan": "pro", "credit_balance_microusd": 1}
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        gcs_bucket="papers",
+        kms_key=KEK,
+        managed_margin_pct=0,
+    )
+    calls = {"smoke": 0}
+    services = Services(
+        settings=settings,
+        store=FirestoreStore(backend),
+        blobs=_Blobs(),
+        vault=_Vault("gemini-2.5-pro"),
+        billing=FirestoreBillingLedger(backend),
+        billing_enabled=True,
+    )
+
+    async def fake_smoke(_settings, model):
+        calls["smoke"] += 1
+        return SmokeResult(ok=True, method="gemini", detail="ok", input_tokens=10, output_tokens=2)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.agent.llm.smoke_managed_gemini", fake_smoke)
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            poor = await client.post(
+                "/api/settings/smoke-test",
+                headers=headers,
+                json={"provider": "gemini", "model": "gemini-2.5-pro"},
+            )
+            assert poor.status_code == 402
+            assert calls["smoke"] == 0
+            assert backend.docs["users/user-a"]["credit_balance_microusd"] == 1
+            estimate = estimate_smoke_microusd("gemini-2.5-pro", margin_pct=0)
+            backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
+            ok = await client.post(
+                "/api/settings/smoke-test",
+                headers=headers,
+                json={"provider": "gemini", "model": "gemini-2.5-pro"},
+            )
+            assert ok.status_code == 200
+            assert ok.json()["ok"] is True
+            assert calls["smoke"] == 1
+            cost = actual_turn_microusd(
+                services,
+                model="gemini-2.5-pro",
+                input_tokens=10,
+                output_tokens=2,
+                web_calls=0,
+                x_calls=0,
+            )
+            assert backend.docs["users/user-a"]["credit_balance_microusd"] == estimate - cost
+
+
+class _FlipVault(_Vault):
+    def __init__(self) -> None:
+        super().__init__("gpt-test", provider="openai", api_key="sk-testsecretvalue12")
+        self.provider_reads = 0
+        self.model_reads = 0
+
+    async def get(self, name: str) -> str | None:
+        if name == "llm.provider":
+            self.provider_reads += 1
+            return "openai" if self.provider_reads == 1 else "gemini"
+        if name == "llm.model":
+            self.model_reads += 1
+            return "gpt-test" if self.model_reads == 1 else "gemini-2.5-pro"
+        return await super().get(name)
+
+
+class _OpenAIChunks:
+    def __init__(self) -> None:
+        self.model = ""
+
+    async def create(self, **kwargs):
+        self.model = kwargs.get("model")
+
+        async def generate():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="ok", tool_calls=None))],
+                usage=None,
+            )
+
+        return generate()
+
+
+@pytest.mark.asyncio
+async def test_mid_request_provider_flip_cannot_skip_gemini_checks(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        gcs_bucket="papers",
+        kms_key=KEK,
+        free_daily_managed_turns=0,
+    )
+    vault = _FlipVault()
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=vault,
+        billing=FirestoreBillingLedger(backend),
+        billing_enabled=True,
+    )
+    gemini = {"calls": 0}
+    completions = _OpenAIChunks()
+
+    def forbid_gemini(*_args, **_kwargs):
+        gemini["calls"] += 1
+        raise AssertionError("managed Gemini was called without a quota check")
+
+    async def fake_openai(_base: str, _key: str):
+        class Client:
+            def __init__(self) -> None:
+                self.chat = SimpleNamespace(completions=completions)
+
+            async def close(self) -> None:
+                return None
+
+        return Client()
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.agent.llm.managed_gemini_client", forbid_gemini)
+    monkeypatch.setattr("app.agent.router.build_openai_client", fake_openai)
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user("user-a"):
+        paper = _paper("p_7777777777777777")
+        await store.save_ingested_paper(
+            paper,
+            [PageRecord(paper.id, 1, "hello", "hello")],
+            [ChunkRecord("c_chunk0000000001", paper.id, 1, 0, "hello")],
+        )
+    backend.docs["users/user-a"]["plan"] = "free"
+    backend.docs["users/user-a"]["credit_balance_microusd"] = 0
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/agent/chat",
+                headers=headers,
+                json={"paper_id": paper.id, "message": "Stay on the saved provider."},
+            )
+    assert response.status_code == 200
+    assert gemini["calls"] == 0
+    assert completions.model == "gpt-test"
+    assert vault.provider_reads == 1
+    assert vault.model_reads == 1
+    assert "ok" in response.text
+
+
+class _TwoStep:
+    def __init__(self) -> None:
+        self.n = 0
+        self.aio = SimpleNamespace(models=self)
+
+    async def generate_content(self, **_kwargs):
+        self.n += 1
+        if self.n == 1:
+            return SimpleNamespace(
+                text="",
+                function_calls=[{"name": "search_paper", "args": {"query": "hello"}}],
+                usage_metadata=SimpleNamespace(prompt_token_count=100, candidates_token_count=20),
+            )
+        raise RuntimeError("step 2 failed")
+
+
+@pytest.mark.asyncio
+async def test_step_two_error_reconciles_step_one_tokens(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        gcs_bucket="papers",
+        kms_key=KEK,
+        managed_margin_pct=0,
+        gemini_max_output_tokens=16,
+        web_search_microusd=0,
+        x_search_microusd=0,
+    )
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=_Vault("gemini-2.5-flash"),
+        billing=FirestoreBillingLedger(backend),
+        billing_enabled=True,
+    )
+
+    def factory(_settings, model):
+        provider = ManagedGeminiProvider(
+            project="sheiksadi-dev",
+            location="us-central1",
+            model=model,
+            client=_TwoStep(),
+            max_output_tokens=16,
+        )
+        return ManagedGeminiClient(provider)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.agent.llm.managed_gemini_client", factory)
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user("user-a"):
+        paper = _paper("p_8888888888888888")
+        await store.save_ingested_paper(
+            paper,
+            [PageRecord(paper.id, 1, "hello", "hello")],
+            [ChunkRecord("c_chunk0000000001", paper.id, 1, 0, "hello")],
+        )
+    estimate = estimate_turn_microusd("gemini-2.5-flash", max_output_tokens=16, margin_pct=0)
+    backend.docs["users/user-a"]["plan"] = "pro"
+    backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/agent/chat",
+                headers=headers,
+                json={"paper_id": paper.id, "message": "Search then fail."},
+            )
+    assert response.status_code == 200
+    assert "The model request failed." in response.text
+    cost = actual_turn_microusd(
+        services,
+        model="gemini-2.5-flash",
+        input_tokens=100,
+        output_tokens=20,
+        web_calls=0,
+        x_calls=0,
+    )
+    assert cost > 0
+    assert backend.docs["users/user-a"]["credit_balance_microusd"] == estimate - cost
+    reservations = [data for key, data in backend.docs.items() if "/credit_reservations/" in key]
+    assert reservations[-1]["status"] == "settled"
+
+
+@pytest.mark.asyncio
+async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    settings = Settings(
+        storage="gcp",
+        data_dir=tmp_path,
+        internal_auth_secret="test-secret",
+        gcs_bucket="papers",
+        kms_key=KEK,
+        managed_margin_pct=0,
+        gemini_max_output_tokens=16,
+        web_search_microusd=0,
+        x_search_microusd=0,
+    )
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=_Vault("gemini-2.5-flash"),
+        billing=FirestoreBillingLedger(backend),
+        billing_enabled=True,
+    )
+
+    async def hanging(**_kwargs):
+        yield "usage", {"input_tokens": 80, "output_tokens": 15}
+        yield "token", {"text": "Hello"}
+        raise asyncio.CancelledError()
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.agent.router.iter_react_events", hanging)
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user("user-a"):
+        paper = _paper("p_9999999999999999")
+        await store.save_ingested_paper(
+            paper,
+            [PageRecord(paper.id, 1, "hello", "hello")],
+            [ChunkRecord("c_chunk0000000001", paper.id, 1, 0, "hello")],
+        )
+    estimate = estimate_turn_microusd("gemini-2.5-flash", max_output_tokens=16, margin_pct=0)
+    backend.docs["users/user-a"]["plan"] = "pro"
+    backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # The generator is cancelled after the first step's tokens, the same
+            # way an SSE client disconnect aborts the response. The ASGI client
+            # then reports that the body did not finish.
+            with pytest.raises(Exception):
+                await client.post(
+                    "/api/agent/chat",
+                    headers=headers,
+                    json={"paper_id": paper.id, "message": "Stream then disconnect."},
+                )
+    cost = actual_turn_microusd(
+        services,
+        model="gemini-2.5-flash",
+        input_tokens=80,
+        output_tokens=15,
+        web_calls=0,
+        x_calls=0,
+    )
+    assert backend.docs["users/user-a"]["credit_balance_microusd"] == estimate - cost
+    reservations = [data for key, data in backend.docs.items() if "/credit_reservations/" in key]
+    assert reservations[-1]["status"] == "settled"

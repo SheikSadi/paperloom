@@ -6,8 +6,9 @@ from pydantic import BaseModel, Field
 import httpx
 
 from app.agent.access import authorize_managed_gemini
+from app.billing.metering import actual_turn_microusd, open_smoke_reservation
 from app.factory import Services, get_services
-from app.security.identity import current_uid
+from app.security.identity import current_uid, require_uid
 from app.security.smoke import SmokeResult, smoke_test_llm
 from app.security.ssrf import SSRFError
 
@@ -149,7 +150,41 @@ async def smoke_test(
         from app.agent.llm import smoke_managed_gemini
 
         model = await authorize_managed_gemini(services, model)
-        result = await smoke_managed_gemini(services.settings, model)
+        reservation_id = await open_smoke_reservation(services, model)
+        billing_uid = require_uid() if reservation_id else ""
+        try:
+            result = await smoke_managed_gemini(services.settings, model)
+        except Exception:
+            if reservation_id:
+                await services.billing.release_reservation(billing_uid, reservation_id, "smoke_error")
+            raise
+        if reservation_id:
+            input_tokens = int(getattr(result, "input_tokens", 0) or 0)
+            output_tokens = int(getattr(result, "output_tokens", 0) or 0)
+            if result.ok or input_tokens or output_tokens:
+                cost = actual_turn_microusd(
+                    services,
+                    model=model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    web_calls=0,
+                    x_calls=0,
+                )
+                if cost <= 0:
+                    cost = 1
+                await services.billing.reconcile_reservation(
+                    billing_uid,
+                    reservation_id,
+                    cost,
+                    {
+                        "kind": "managed_smoke",
+                        "model": model,
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                    },
+                )
+            else:
+                await services.billing.release_reservation(billing_uid, reservation_id, "smoke_failed")
         return {"ok": result.ok, "method": result.method, "detail": result.detail}
     try:
         result: SmokeResult = await smoke_test_llm(

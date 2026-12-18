@@ -341,11 +341,13 @@ class FirestoreBillingLedger:
         billing_customer_id: str,
         current_period_end: str | None,
         idempotency_key: str,
+        event_time: int | None = None,
     ) -> dict[str, Any]:
         uid = _safe_uid(uid)
         key = _safe_key(idempotency_key, "idempotency key")
         user_path = f"users/{uid}"
         event_path = f"billing_webhook_events/{key}"
+        incoming = _as_unix(event_time)
 
         async def op(txn: Any) -> dict[str, Any]:
             existing = await txn.get(event_path)
@@ -357,19 +359,42 @@ class FirestoreBillingLedger:
                     "subscription_status": str(user.get("subscription_status") or "none"),
                     "idempotent": True,
                 }
+            stored = _as_unix(user.get("subscription_updated_at"))
             plan_name = (plan or "free").strip().lower() or "free"
             status = (subscription_status or "none").strip().lower() or "none"
             now = _iso(self.clock)
+            if incoming is not None and stored is not None and incoming < stored:
+                txn.set(
+                    event_path,
+                    {
+                        "uid": uid,
+                        "kind": "subscription",
+                        "ignored": True,
+                        "event_time": incoming,
+                        "created_at": now,
+                    },
+                    merge=False,
+                )
+                return {
+                    "uid": uid,
+                    "plan": str(user.get("plan") or "free"),
+                    "subscription_status": str(user.get("subscription_status") or "none"),
+                    "idempotent": False,
+                    "ignored": True,
+                }
+            body = {
+                "uid": uid,
+                "plan": plan_name,
+                "subscription_status": status,
+                "billing_customer_id": billing_customer_id or user.get("billing_customer_id") or "",
+                "current_period_end": current_period_end,
+                "credit_balance_microusd": int(user.get("credit_balance_microusd") or 0),
+            }
+            if incoming is not None:
+                body["subscription_updated_at"] = incoming
             txn.set(
                 user_path,
-                {
-                    "uid": uid,
-                    "plan": plan_name,
-                    "subscription_status": status,
-                    "billing_customer_id": billing_customer_id or user.get("billing_customer_id") or "",
-                    "current_period_end": current_period_end,
-                    "credit_balance_microusd": int(user.get("credit_balance_microusd") or 0),
-                },
+                body,
                 merge=True,
             )
             txn.set(
@@ -404,7 +429,7 @@ class FirestoreBillingLedger:
     ) -> dict[str, Any]:
         uid = _safe_uid(uid)
         provider_name = provider.strip().lower()
-        trx = trx_id.strip()
+        trx = (trx_id or "").strip().upper()
         claim = f"topup_trx/{provider_name}_{trx}"
         if not _SAFE_ID.fullmatch(f"{provider_name}_{trx}"):
             raise BillingError(400, "A valid transaction id is required.")
@@ -564,6 +589,15 @@ def _uid_from_context() -> str:
     from app.security.identity import require_uid
 
     return require_uid()
+
+
+def _as_unix(value: object) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 def _positive_amount(amount: int) -> int:

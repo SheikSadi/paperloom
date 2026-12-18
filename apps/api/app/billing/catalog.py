@@ -7,6 +7,8 @@ name a pack id. It never supplies a price.
 import json
 from dataclasses import dataclass
 
+from app.billing.secrets import is_configured_secret
+
 DEFAULT_PACKS: dict[str, dict[str, object]] = {
     "pack_5": {
         "kind": "credits",
@@ -84,7 +86,7 @@ def load_catalog(raw: str | None) -> Catalog:
 
     merged: dict[str, dict[str, object]] = {key: dict(value) for key, value in DEFAULT_PACKS.items()}
     text = (raw or "").strip()
-    if text and text != "replace-me":
+    if is_configured_secret(text):
         try:
             loaded = json.loads(text)
         except json.JSONDecodeError:

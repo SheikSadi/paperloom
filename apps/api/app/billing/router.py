@@ -63,12 +63,13 @@ def _uid(services: Services) -> str:
 
 
 def _admin_emails(settings: Settings) -> set[str]:
-    return set(settings.admin_email_allowlist) | set(settings.gemini_email_allowlist)
+    return set(settings.admin_email_allowlist)
 
 
 def _require_admin(settings: Settings) -> str:
     email = (current_email.get() or "").strip().lower()
-    if not email or email not in _admin_emails(settings):
+    allowed = _admin_emails(settings)
+    if not allowed or not email or email not in allowed:
         raise HTTPException(status_code=403, detail="Admin approval is required.")
     return email
 
