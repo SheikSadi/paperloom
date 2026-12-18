@@ -1,0 +1,230 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { CitedText } from "@/components/CitedText";
+import { isRecord, streamChat } from "@/lib/api";
+import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
+
+const TOOL_LABEL: Record<string, string> = {
+  search_paper: "Search paper",
+  get_paper_pages: "Read pages",
+  web_search: "Web",
+  x_search: "X",
+};
+
+function labelFor(tool: string): string {
+  return TOOL_LABEL[tool] ?? tool;
+}
+
+function asTraceStart(data: unknown): { id: string; tool: string; args: Record<string, unknown> } | null {
+  if (!isRecord(data) || typeof data.id !== "string" || typeof data.tool !== "string") return null;
+  const args = isRecord(data.args) ? data.args : {};
+  return { id: data.id, tool: data.tool, args };
+}
+
+export function Assistant({
+  paperId,
+  title,
+  initialMessages,
+  initialThreadId,
+  quote,
+  onQuoteUsed,
+  onJump,
+}: {
+  paperId: string;
+  title: string;
+  initialMessages: ChatMessage[];
+  initialThreadId: string | null;
+  quote: Quote | null;
+  onQuoteUsed: () => void;
+  onJump: (page: number) => void;
+}) {
+  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const [threadId, setThreadId] = useState<string | null>(initialThreadId);
+  const [draft, setDraft] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const sending = useRef(false);
+
+  useEffect(() => {
+    scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
+  }, [messages, streaming]);
+
+  function updateAssistant(id: string, recipe: (message: ChatMessage) => ChatMessage) {
+    setMessages((current) => current.map((message) => (message.id === id ? recipe(message) : message)));
+  }
+
+  async function send() {
+    if (sending.current) return;
+    const text = draft.trim();
+    if (!text && !quote) return;
+    sending.current = true;
+    const quoted = quote ? `"${quote.text}" (p. ${quote.page})` : "";
+    const content = [quoted, text].filter(Boolean).join("\n\n");
+    setDraft("");
+    onQuoteUsed();
+    setError(null);
+    const userId = `local-user-${Date.now()}`;
+    const assistantId = `local-assistant-${Date.now()}`;
+    setMessages((current) => [
+      ...current,
+      { id: userId, role: "user", content, citations: [], tool_trace: [] },
+      { id: assistantId, role: "assistant", content: "", citations: [], tool_trace: [] },
+    ]);
+    setStreaming(true);
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      await streamChat(
+        { paper_id: paperId, message: content, thread_id: threadId },
+        (event, data) => {
+          if (event === "token" && isRecord(data) && typeof data.text === "string") {
+            const token = data.text;
+            updateAssistant(assistantId, (message) => ({ ...message, content: message.content + token }));
+          } else if (event === "tool_start") {
+            const start = asTraceStart(data);
+            if (!start) return;
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              tool_trace: [
+                ...message.tool_trace,
+                { id: start.id, tool: start.tool, args: start.args, status: "running" },
+              ],
+            }));
+          } else if (event === "tool_result" && isRecord(data) && typeof data.id === "string") {
+            const result = data.result;
+            const toolId = data.id;
+            updateAssistant(assistantId, (message) => ({
+              ...message,
+              tool_trace: message.tool_trace.map((trace) =>
+                trace.id === toolId ? { ...trace, result, status: "done" as const } : trace,
+              ),
+            }));
+          } else if (event === "citations" && isRecord(data) && Array.isArray(data.pages)) {
+            const pages = data.pages.filter((page): page is number => typeof page === "number");
+            updateAssistant(assistantId, (message) => ({ ...message, citations: pages }));
+          } else if (event === "error" && isRecord(data) && typeof data.message === "string") {
+            setError(data.message);
+          } else if (event === "done" && isRecord(data) && typeof data.thread_id === "string") {
+            setThreadId(data.thread_id);
+          }
+        },
+        controller.signal,
+      );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "The assistant stopped.");
+      }
+    } finally {
+      sending.current = false;
+      setStreaming(false);
+      abortRef.current = null;
+    }
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-sheet">
+      <div className="border-b border-line px-4 py-3">
+        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-pine">Assistant</p>
+        <h2 className="truncate font-display text-lg leading-snug">{title}</h2>
+      </div>
+      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4">
+        {messages.length === 0 ? (
+          <p className="text-sm leading-6 text-muted">
+            Ask about a method, a figure, or a claim. Page citations jump the PDF. Highlight a
+            passage and choose Ask PaperLoom to quote it.
+          </p>
+        ) : null}
+        {messages.map((message) =>
+          message.role === "user" ? (
+            <div key={message.id} className="border-l-2 border-line pl-3 text-sm leading-6">
+              <p className="whitespace-pre-wrap">{message.content}</p>
+            </div>
+          ) : (
+            <div key={message.id} className="space-y-2">
+              {message.tool_trace.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {message.tool_trace.map((trace) => (
+                    <TraceBadge key={trace.id} trace={trace} />
+                  ))}
+                </div>
+              ) : null}
+              {message.content ? (
+                <CitedText text={message.content} onJump={onJump} />
+              ) : streaming ? (
+                <p className="text-sm text-muted">Reading…</p>
+              ) : null}
+            </div>
+          ),
+        )}
+        {error ? <p className="text-sm text-clay">{error}</p> : null}
+      </div>
+      <form
+        className="border-t border-line p-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void send();
+        }}
+      >
+        {quote ? (
+          <div className="mb-2 flex items-start justify-between gap-3 rounded-xl bg-room px-3 py-2 text-sm">
+            <p className="line-clamp-3">
+              <span className="font-medium text-clay">p. {quote.page}</span> {quote.text}
+            </p>
+            <button type="button" className="text-muted hover:text-ink" onClick={onQuoteUsed}>
+              Remove
+            </button>
+          </div>
+        ) : null}
+        <div className="flex items-end gap-2">
+          <label className="sr-only" htmlFor="ask">
+            Ask this paper
+          </label>
+          <textarea
+            id="ask"
+            value={draft}
+            rows={2}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey) {
+                event.preventDefault();
+                void send();
+              }
+            }}
+            placeholder="Ask about this paper"
+            className="min-h-14 flex-1 resize-none rounded-xl border border-line bg-white/70 px-3 py-2 outline-none focus:border-pine"
+          />
+          {streaming ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="rounded-full border border-line px-4 py-2 text-sm"
+            >
+              Stop
+            </button>
+          ) : (
+            <button type="submit" className="rounded-full bg-ink px-4 py-2 text-sm text-sheet">
+              Send
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function TraceBadge({ trace }: { trace: ToolTrace }) {
+  return (
+    <details className="max-w-full rounded-full border border-line bg-white/60 px-2.5 py-1 text-xs text-muted open:rounded-xl open:px-3 open:py-2">
+      <summary className="cursor-pointer list-none">
+        <span className="font-medium text-ink">{labelFor(trace.tool)}</span>
+        <span className="ml-2">{trace.status === "running" ? "…" : "done"}</span>
+      </summary>
+      <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-[11px] leading-4 text-muted">
+        {JSON.stringify({ args: trace.args, result: trace.result ?? null }, null, 2)}
+      </pre>
+    </details>
+  );
+}

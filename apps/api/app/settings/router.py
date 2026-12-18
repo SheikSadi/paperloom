@@ -1,0 +1,125 @@
+"""BYOK settings. Secret values are stored, never returned or logged."""
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+
+import httpx
+
+from app.factory import Services, get_services
+from app.security.smoke import SmokeResult, smoke_test_llm
+from app.security.ssrf import SSRFError
+
+router = APIRouter(prefix="/settings", tags=["settings"])
+
+_BASE = "llm.base_url"
+_KEY = "llm.api_key"
+_MODEL = "llm.model"
+_PROVIDER = "llm.provider"
+_EXA = "exa.api_key"
+_X = "x.bearer_token"
+
+
+class SettingsUpdate(BaseModel):
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+    exa_api_key: str | None = None
+    x_bearer_token: str | None = None
+
+
+class SmokeIn(BaseModel):
+    provider: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = Field(default=None)
+
+
+def _hint(value: str | None) -> str | None:
+    if not value:
+        return None
+    if len(value) < 8:
+        return "••••"
+    return f"••••{value[-4:]}"
+
+
+async def _view(services: Services) -> dict[str, object]:
+    base_url = await services.vault.get(_BASE) or services.settings.default_base_url
+    model = await services.vault.get(_MODEL) or services.settings.default_model
+    provider = (await services.vault.get(_PROVIDER) or "openai").lower()
+    api_key = await services.vault.get(_KEY)
+    exa = await services.vault.get(_EXA)
+    x_token = await services.vault.get(_X)
+    return {
+        "storage": services.settings.storage,
+        "provider": provider,
+        "base_url": base_url,
+        "model": model,
+        "has_api_key": bool(api_key),
+        "api_key_hint": _hint(api_key),
+        "has_exa_api_key": bool(exa),
+        "exa_api_key_hint": _hint(exa),
+        "has_x_bearer_token": bool(x_token),
+        "x_bearer_token_hint": _hint(x_token),
+        "billing_enabled": services.billing_enabled,
+    }
+
+
+async def _apply_secret(services: Services, name: str, value: str | None) -> None:
+    """None keeps the stored value. An empty string clears it."""
+
+    if value is None:
+        return
+    if value.strip() == "":
+        # Store an empty row so a process environment variable cannot resurrect the secret.
+        await services.vault.put(name, "")
+        return
+    await services.vault.put(name, value.strip())
+
+
+@router.get("")
+async def read_settings(services: Services = Depends(get_services)) -> dict[str, object]:
+    return await _view(services)
+
+
+@router.put("")
+async def write_settings(
+    body: SettingsUpdate,
+    services: Services = Depends(get_services),
+) -> dict[str, object]:
+    if body.provider is not None:
+        provider = body.provider.strip().lower()
+        if provider not in {"openai", "gemini"}:
+            provider = "openai"
+        await services.vault.put(_PROVIDER, provider)
+    if body.base_url is not None:
+        await services.vault.put(_BASE, body.base_url.strip())
+    if body.model is not None:
+        await services.vault.put(_MODEL, body.model.strip())
+    await _apply_secret(services, _KEY, body.api_key)
+    await _apply_secret(services, _EXA, body.exa_api_key)
+    await _apply_secret(services, _X, body.x_bearer_token)
+    return await _view(services)
+
+
+@router.post("/smoke-test")
+async def smoke_test(
+    body: SmokeIn,
+    services: Services = Depends(get_services),
+) -> dict[str, object]:
+    provider = (body.provider or await services.vault.get(_PROVIDER) or "openai").strip().lower()
+    base_url = (body.base_url or await services.vault.get(_BASE) or services.settings.default_base_url).strip()
+    model = (body.model or await services.vault.get(_MODEL) or services.settings.default_model).strip()
+    api_key = body.api_key.strip() if body.api_key and body.api_key.strip() else await services.vault.get(_KEY) or ""
+    try:
+        result: SmokeResult = await smoke_test_llm(
+            base_url,
+            api_key,
+            model,
+            provider=provider,
+        )
+    except SSRFError as exc:
+        return {"ok": False, "method": "ssrf", "detail": str(exc), "reason": exc.reason}
+    except httpx.HTTPError:
+        return {"ok": False, "method": "network", "detail": "Could not connect to the provider."}
+    return {"ok": result.ok, "method": result.method, "detail": result.detail}

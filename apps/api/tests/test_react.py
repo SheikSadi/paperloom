@@ -1,0 +1,202 @@
+from types import SimpleNamespace
+
+import pytest
+
+from app.adapters.local import LocalDatabase, LocalStore
+from app.agent.react import extract_citations, iter_react_events
+from app.agent.tools import UNCONFIGURED_EXA, UNCONFIGURED_X, dispatch_tool
+from app.models import ChunkRecord, PageRecord, PaperRecord
+
+
+class _Stream:
+    def __init__(self, chunks: list) -> None:
+        self._chunks = list(chunks)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0)
+
+
+class _Completions:
+    def __init__(self, rounds: list[list]) -> None:
+        self._rounds = rounds
+        self.calls: list[dict] = []
+
+    async def create(self, **kwargs):
+        self.calls.append(kwargs)
+        return _Stream(self._rounds.pop(0))
+
+
+class _Client:
+    def __init__(self, rounds: list[list]) -> None:
+        self.chat = SimpleNamespace(completions=_Completions(rounds))
+
+
+def _chunk(*, content=None, tool_calls=None):
+    delta = SimpleNamespace(content=content, tool_calls=tool_calls)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)])
+
+
+def _tool(index: int, call_id: str, name: str, arguments: str):
+    function = SimpleNamespace(name=name, arguments=arguments)
+    return SimpleNamespace(index=index, id=call_id, function=function)
+
+
+@pytest.fixture
+async def paper_store(tmp_path):
+    database = LocalDatabase(tmp_path / "paperloom.db")
+    await database.connect()
+    store = LocalStore(database)
+    paper = PaperRecord(
+        id="p_reactpaper000001",
+        source="upload",
+        title="Attention Is All You Need",
+        authors=["Vaswani"],
+        abstract="Transformers.",
+        arxiv_id=None,
+        published=None,
+        page_count=1,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    await store.save_ingested_paper(
+        paper,
+        [PageRecord(paper.id, 1, "Transformers replace recurrence with self-attention.", "# Attention")],
+        [
+            ChunkRecord(
+                id="c_reactchunk000001",
+                paper_id=paper.id,
+                page=1,
+                chunk_index=0,
+                text="Transformers replace recurrence with self-attention.",
+            )
+        ],
+    )
+    try:
+        yield store, paper
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_react_loop_runs_search_and_cites_the_page(paper_store) -> None:
+    store, paper = paper_store
+    rounds = [
+        [
+            _chunk(
+                tool_calls=[
+                    _tool(
+                        0,
+                        "call_search",
+                        "search_paper",
+                        '{"paper_id":"wrong","query":"attention","top_k":3}',
+                    )
+                ]
+            )
+        ],
+        [
+            _chunk(content="Self-attention replaces recurrence "),
+            _chunk(content="[p. 1]."),
+        ],
+    ]
+    client = _Client(rounds)
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    names = [name for name, _data in events]
+    assert "tool_start" in names
+    assert "tool_result" in names
+    assert "token" in names
+    assert names[-1] == "citations"
+    result = next(data for name, data in events if name == "tool_result")
+    assert result["tool"] == "search_paper"
+    assert result["result"]["hits"][0]["page"] == 1
+    assert "self-attention" in result["result"]["hits"][0]["text"]
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert text == "Self-attention replaces recurrence [p. 1]."
+    citations = next(data for name, data in events if name == "citations")
+    assert citations["pages"] == [1]
+    assert client.chat.completions.calls[0]["stream"] is True
+    assert client.chat.completions.calls[0]["model"] == "gpt-4o-mini"
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_web_and_x_tools_are_explicit(paper_store) -> None:
+    store, paper = paper_store
+    web = await dispatch_tool(
+        "web_search",
+        {"query": "transformer paper"},
+        store=store,
+        paper_id=paper.id,
+        exa_key=None,
+        x_token=None,
+    )
+    posts = await dispatch_tool(
+        "x_search",
+        {"query": "transformer paper"},
+        store=store,
+        paper_id=paper.id,
+        exa_key=None,
+        x_token=None,
+    )
+    assert web["configured"] is False
+    assert web["message"] == UNCONFIGURED_EXA
+    assert posts["configured"] is False
+    assert posts["message"] == UNCONFIGURED_X
+
+
+@pytest.mark.asyncio
+async def test_missing_api_key_and_gemini_stub_do_not_call_a_model(paper_store) -> None:
+    store, paper = paper_store
+    missing = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="Hello",
+            client=None,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    assert missing[0][0] == "error"
+    assert "API key" in missing[0][1]["message"]
+
+    gemini = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="Hello",
+            client=None,
+            model="gemini-2.5-pro",
+            provider="gemini",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    assert gemini[0][0] == "error"
+    assert "Milestone 3" in gemini[0][1]["message"]
+
+
+def test_extract_citations_is_stable() -> None:
+    assert extract_citations("See [p. 2] and again [p. 2], then [p. 14].") == [2, 14]
