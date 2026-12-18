@@ -98,7 +98,7 @@ export function signOAuthState(payload: { state: string; verifier: string; next:
 }
 
 export function readOAuthState(token: string | undefined, expectedState: string, now = Math.floor(Date.now() / 1000)): { verifier: string; next: string } | null {
-  if (!token) return null;
+  if (!token || !secret()) return null;
   try {
     const payload = verifyJwt(secret(), token);
     if (payload.iss !== ISSUER || payload.aud !== "paperloom-oauth") return null;
@@ -133,6 +133,12 @@ export function googleAuthUrl(challenge: string, state: string): string {
 
 export function validUid(value: unknown): value is string {
   return typeof value === "string" && UID.test(value);
+}
+
+export function googleProfileAllowed<T extends { sub?: unknown; email_verified?: unknown }>(
+  profile: T,
+): profile is T & { sub: string } {
+  return validUid(profile.sub) && profile.email_verified === true;
 }
 
 export const apiAudience = API_AUDIENCE;

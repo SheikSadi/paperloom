@@ -37,7 +37,14 @@ export function proxyRequestHeaders(
   const headers = new Headers();
   incoming.forEach((value, key) => {
     const lower = key.toLowerCase();
-    if (HOP.has(lower) || lower === "authorization" || lower === "x-paperloom-user-token") return;
+    if (
+      HOP.has(lower) ||
+      lower === "authorization" ||
+      lower === "cookie" ||
+      lower === "x-paperloom-user-token"
+    ) {
+      return;
+    }
     headers.set(key, value);
   });
   if (extras.authorization) headers.set("authorization", extras.authorization);

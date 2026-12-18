@@ -85,3 +85,39 @@ async def test_envelope_round_trip_keeps_plaintext_out_of_storage(
         assert await vault.get("exa.api_key") is None
     assert SECRET not in caplog.text
     assert kms.wrapped
+
+
+@pytest.mark.asyncio
+async def test_preferences_skip_kms_and_unwrap_uses_the_envelope_key() -> None:
+    backend = MemoryFirestore()
+    kms = FakeKms()
+    cipher = KmsEnvelopeCipher("projects/sheiksadi-dev/locations/us-central1/keyRings/paperloom/cryptoKeys/byok-envelope", kms=kms)
+    vault = KmsKeyVault(backend, cipher)
+    before = len(kms.wrapped)
+    with as_user("user-a"):
+        await vault.put("llm.provider", "gemini")
+        await vault.put("llm.model", "gemini-2.5-flash")
+        await vault.put("llm.base_url", "https://example.invalid/v1")
+        assert await vault.get("llm.provider") == "gemini"
+        assert await vault.get("llm.model") == "gemini-2.5-flash"
+    assert len(kms.wrapped) == before
+    assert backend.docs["users/user-a"]["prefs"]["llm.model"] == "gemini-2.5-flash"
+    assert "secrets" not in backend.docs["users/user-a"] or "llm.model" not in (backend.docs["users/user-a"].get("secrets") or {})
+
+    seen: dict[str, str | None] = {}
+
+    def unwrap(_wrapped: bytes, kek_resource: str | None = None) -> bytes:
+        seen["kek"] = kek_resource
+        raise RuntimeError("stop")
+
+    plain_cipher = KmsEnvelopeCipher("projects/default/keys/byok")
+    plain_cipher._unwrap_sync = unwrap  # type: ignore[method-assign]
+    envelope = Envelope(
+        ciphertext=b"cipher",
+        encrypted_dek=b"dek",
+        nonce=b"nonce-12-bytes",
+        kek_resource="projects/other/keys/rotated",
+    )
+    with pytest.raises(RuntimeError):
+        await plain_cipher.decrypt(envelope, aad=b"user-a:llm.api_key")
+    assert seen["kek"] == "projects/other/keys/rotated"

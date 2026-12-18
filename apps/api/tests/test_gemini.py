@@ -67,6 +67,7 @@ async def test_generate_reports_the_sdk_token_counts() -> None:
     result = await provider.generate([{"role": "user", "content": "Reply with p."}])
     assert provider.model == "gemini-2.5-flash"
     assert models.calls[0]["model"] == "gemini-2.5-flash"
+    assert models.calls[0]["config"]["max_output_tokens"] == 4096
     assert result.usage == TokenUsage(input_tokens=9, output_tokens=1)
     assert result.text == "p"
 
@@ -144,7 +145,15 @@ async def test_react_loop_sums_gemini_usage(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_smoke_reports_usage_without_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = {"value": False}
+
+    class Closable:
+        async def aclose(self) -> None:
+            closed["value"] = True
+
     async def fake_generate(self, messages, tools=None):
+        assert self.max_output_tokens == 16
+        self._client = Closable()
         return GeminiResult(text="p sk-supersecretvalue1234", tool_calls=[], usage=TokenUsage(3, 1))
 
     monkeypatch.setattr(ManagedGeminiProvider, "generate", fake_generate)
@@ -156,3 +165,4 @@ async def test_smoke_reports_usage_without_the_reply(monkeypatch: pytest.MonkeyP
     assert result.method == "gemini"
     assert "3 in / 1 out" in result.detail
     assert "sk-" not in result.detail
+    assert closed["value"] is True

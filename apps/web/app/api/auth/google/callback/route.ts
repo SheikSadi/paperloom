@@ -5,9 +5,9 @@ import {
   authOrigin,
   cookieFlags,
   isGcp,
+  googleProfileAllowed,
   readOAuthState,
   signSession,
-  validUid,
 } from "@/lib/session";
 
 export const runtime = "nodejs";
@@ -16,6 +16,9 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest): Promise<Response> {
   if (!isGcp()) {
     return NextResponse.json({ detail: "Google sign-in is only used on the hosted desk." }, { status: 404 });
+  }
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET || !process.env.INTERNAL_AUTH_SECRET) {
+    return NextResponse.json({ detail: "Google sign-in is not configured." }, { status: 503 });
   }
   const code = request.nextUrl.searchParams.get("code") || "";
   const state = request.nextUrl.searchParams.get("state") || "";
@@ -57,7 +60,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   } catch {
     return failure;
   }
-  if (!validUid(profile.sub) || profile.email_verified === false) return failure;
+  if (!googleProfileAllowed(profile)) return failure;
   const email = typeof profile.email === "string" ? profile.email : "";
   const name = typeof profile.name === "string" ? profile.name : email;
   const response = NextResponse.redirect(`${authOrigin()}${oauth.next}`);

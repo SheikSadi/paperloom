@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     default_base_url: str = Field(default="https://api.openai.com/v1")
     default_model: str = "gpt-4o-mini"
     gemini_model: str = "gemini-2.5-flash"
+    gemini_max_output_tokens: int = 4096
+    free_daily_managed_turns: int = 20
+    allowed_gemini_emails: str = ""
 
     @field_validator("storage")
     @classmethod
@@ -37,3 +40,7 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def gemini_email_allowlist(self) -> set[str]:
+        return {item.strip().lower() for item in self.allowed_gemini_emails.split(",") if item.strip()}

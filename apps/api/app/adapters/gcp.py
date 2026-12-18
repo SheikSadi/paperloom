@@ -29,11 +29,13 @@ import re
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
 from app.adapters.base import IngestLeaseLost
+from app.agent.access import PRO_MODEL, ManagedAccessError
+from app.agent.llm import resolve_gemini_model
 from app.clock import utcnow, utcnow_iso
 from app.models import (
     ChunkRecord,
@@ -55,6 +57,8 @@ _PLATFORM_ENV = {
     "exa.api_key": "EXA_API_KEY",
     "x.bearer_token": "X_BEARER_TOKEN",
 }
+# Model choice and base URL are not secrets. They must not round-trip through KMS.
+_PLAIN_PREFS = {"llm.provider", "llm.base_url", "llm.model"}
 
 
 @dataclass(slots=True)
@@ -229,7 +233,7 @@ class KmsEnvelopeCipher:
         )
 
     async def decrypt(self, envelope: Envelope, aad: bytes | None = None) -> bytes:
-        dek = await self._unwrap(envelope.encrypted_dek)
+        dek = await self._unwrap(envelope.encrypted_dek, envelope.kek_resource or self.kek_resource)
         try:
             return _aes_decrypt(dek, envelope.nonce, envelope.ciphertext, aad or b"")
         finally:
@@ -240,10 +244,10 @@ class KmsEnvelopeCipher:
             return await self._kms.wrap(dek)
         return await asyncio.to_thread(self._wrap_sync, dek)
 
-    async def _unwrap(self, wrapped: bytes) -> bytes:
+    async def _unwrap(self, wrapped: bytes, kek_resource: str | None = None) -> bytes:
         if self._kms is not None:
             return await self._kms.unwrap(wrapped)
-        return await asyncio.to_thread(self._unwrap_sync, wrapped)
+        return await asyncio.to_thread(self._unwrap_sync, wrapped, kek_resource)
 
     def _client_sync(self) -> Any:
         if self._client is None:
@@ -258,10 +262,9 @@ class KmsEnvelopeCipher:
         )
         return bytes(response.ciphertext)
 
-    def _unwrap_sync(self, wrapped: bytes) -> bytes:
-        response = self._client_sync().decrypt(
-            request={"name": self.kek_resource, "ciphertext": wrapped}
-        )
+    def _unwrap_sync(self, wrapped: bytes, kek_resource: str | None = None) -> bytes:
+        name = kek_resource or self.kek_resource
+        response = self._client_sync().decrypt(request={"name": name, "ciphertext": wrapped})
         return bytes(response.plaintext)
 
 
@@ -432,23 +435,71 @@ class FirestoreStore:
             return uid
         email = current_email.get() or ""
         now = self.clock().replace(microsecond=0).isoformat()
-        await self.backend.set(
-            path,
-            {
-                "uid": uid,
-                "profile": {"email": email},
-                "plan": "free",
-                "credit_balance_microusd": 0,
-                "verified_at": now,
-                "key_last4": None,
-                "secrets": {},
-            },
-            merge=True,
-        )
+
+        async def op(txn: Any) -> None:
+            # Re-read inside the transaction. A concurrent key save may have
+            # created the user doc after the read above; writing key_last4=None
+            # here would wipe it.
+            current = await txn.get(path)
+            if current:
+                return
+            txn.set(
+                path,
+                {
+                    "uid": uid,
+                    "profile": {"email": email},
+                    "plan": "free",
+                    "credit_balance_microusd": 0,
+                    "verified_at": now,
+                },
+                merge=True,
+            )
+
+        await self.backend.transaction(op)
         return uid
 
     async def ensure_user(self) -> str:
         return await self._touch_user()
+
+    async def consume_managed_turn(
+        self,
+        *,
+        model: str,
+        email: str,
+        daily_limit: int,
+        allowlist: set[str],
+    ) -> str:
+        """Atomically spend one free-tier managed turn, or refuse before Vertex."""
+
+        resolved = resolve_gemini_model(model)
+        uid = require_uid()
+        privileged_email = (email or "").strip().lower() in {item.strip().lower() for item in allowlist}
+        day = self.clock().astimezone(timezone.utc).date().isoformat()
+        user_path = f"users/{uid}"
+        quota_path = f"users/{uid}/quotas/{day}"
+
+        async def op(txn: Any) -> str:
+            user = await txn.get(user_path) or {}
+            plan = str(user.get("plan") or "free").strip().lower()
+            privileged = privileged_email or plan != "free"
+            if resolved == PRO_MODEL and not privileged:
+                raise ManagedAccessError(
+                    403,
+                    "gemini-2.5-pro is available on a paid plan.",
+                )
+            if not privileged:
+                quota = await txn.get(quota_path) or {}
+                used = int(quota.get("turns") or 0)
+                limit = max(0, int(daily_limit))
+                if used >= limit:
+                    raise ManagedAccessError(
+                        429,
+                        f"Daily managed Gemini limit of {limit} turns is reached. It resets at 00:00 UTC.",
+                    )
+                txn.set(quota_path, {"day": day, "turns": used + 1}, merge=True)
+            return resolved
+
+        return await self.backend.transaction(op)
 
     async def save_ingested_paper(
         self,
@@ -458,43 +509,66 @@ class FirestoreStore:
     ) -> None:
         uid = await self._touch_user()
         path = f"papers/{paper.id}"
-        existing = await self.backend.get(path) or {}
         owner = lease_owner.get()
-        if (
-            paper.source == "arxiv"
-            and existing.get("lock_owner")
-            and owner
-            and existing.get("lock_owner") != owner
-        ):
-            raise IngestLeaseLost(paper.arxiv_id or paper.id)
-        owner_uid = uid if paper.source != "arxiv" else None
-        if existing.get("owner_uid") and paper.source != "arxiv":
-            owner_uid = existing["owner_uid"]
-        await self._replace_children(paper.id, pages, chunks)
-        body = _paper_dict(paper, status="ready", owner_uid=owner_uid)
-        if existing.get("created_at") and not paper.created_at:
-            body["created_at"] = existing["created_at"]
-        await self.backend.set(path, body, merge=True)
+        generation = owner or f"g_{uuid4().hex[:16]}"
+        existing = await self.backend.get(path) or {}
+        if paper.source == "arxiv" and owner and existing.get("lock_owner") not in {None, owner}:
+            if existing.get("lock_owner") != owner:
+                raise IngestLeaseLost(paper.arxiv_id or paper.id)
+        await self._write_generation(paper.id, generation, pages, chunks)
+        try:
+            await self._commit_generation(path, paper, uid, owner, generation, existing)
+        except IngestLeaseLost:
+            await self._drop_generation(paper.id, generation)
+            raise
+        await self._drop_other_generations(paper.id, generation)
         await self.remember_paper(paper)
 
-    async def _replace_children(
+    async def _commit_generation(
+        self,
+        path: str,
+        paper: PaperRecord,
+        uid: str,
+        owner: str | None,
+        generation: str,
+        existing: dict[str, Any],
+    ) -> None:
+        async def op(txn: Any) -> None:
+            doc = await txn.get(path) or {}
+            if paper.source == "arxiv" and owner and doc.get("lock_owner") != owner:
+                raise IngestLeaseLost(paper.arxiv_id or paper.id)
+            owner_uid = uid if paper.source != "arxiv" else None
+            if doc.get("owner_uid") and paper.source != "arxiv":
+                owner_uid = doc["owner_uid"]
+            elif existing.get("owner_uid") and paper.source != "arxiv":
+                owner_uid = existing["owner_uid"]
+            body = _paper_dict(paper, status="ready", owner_uid=owner_uid)
+            created = doc.get("created_at") or existing.get("created_at")
+            if created and not paper.created_at:
+                body["created_at"] = created
+            elif created:
+                body["created_at"] = created
+            body["active_generation"] = generation
+            txn.set(path, body, merge=True)
+
+        await self.backend.transaction(op)
+
+    async def _write_generation(
         self,
         paper_id: str,
+        generation: str,
         pages: list[PageRecord],
         chunks: list[ChunkRecord],
     ) -> None:
-        for collection in ("pages", "chunks"):
-            rows = await self.backend.list_collection(f"papers/{paper_id}/{collection}")
-            for doc_id, _data in rows:
-                await self.backend.delete(f"papers/{paper_id}/{collection}/{doc_id}")
         for page in pages:
             await self.backend.set(
-                f"papers/{paper_id}/pages/{page.page}",
+                f"papers/{paper_id}/pages/{generation}_{page.page}",
                 {
                     "paper_id": paper_id,
                     "page": page.page,
                     "text": page.text,
                     "markdown": page.markdown,
+                    "ingest_generation": generation,
                 },
             )
         for chunk in chunks:
@@ -504,10 +578,28 @@ class FirestoreStore:
                 "page": chunk.page,
                 "chunk_index": chunk.chunk_index,
                 "text": chunk.text,
+                "ingest_generation": generation,
             }
             if chunk.embedding:
                 body["embedding"] = list(chunk.embedding)
-            await self.backend.set(f"papers/{paper_id}/chunks/{chunk.id}", body)
+            await self.backend.set(f"papers/{paper_id}/chunks/{generation}_{chunk.id}", body)
+
+    async def _drop_generation(self, paper_id: str, generation: str) -> None:
+        await self._drop_generations(paper_id, keep=None, only=generation)
+
+    async def _drop_other_generations(self, paper_id: str, generation: str) -> None:
+        await self._drop_generations(paper_id, keep=generation, only=None)
+
+    async def _drop_generations(self, paper_id: str, *, keep: str | None, only: str | None) -> None:
+        for collection in ("pages", "chunks"):
+            rows = await self.backend.list_collection(f"papers/{paper_id}/{collection}")
+            for doc_id, data in rows:
+                generation = data.get("ingest_generation")
+                if only is not None and generation != only:
+                    continue
+                if keep is not None and generation == keep:
+                    continue
+                await self.backend.delete(f"papers/{paper_id}/{collection}/{doc_id}")
 
     async def remember_paper(self, paper: PaperRecord) -> None:
         uid = await self._touch_user()
@@ -567,10 +659,15 @@ class FirestoreStore:
     ) -> list[PageRecord]:
         if await self.get_paper(paper_id) is None:
             return []
+        paper_doc = await self.backend.get(f"papers/{paper_id}") or {}
+        generation = paper_doc.get("active_generation")
         pages: list[PageRecord] = []
         for number in range(start_page, end_page + 1):
-            data = await self.backend.get(f"papers/{paper_id}/pages/{number}")
+            doc_id = f"{generation}_{number}" if generation else str(number)
+            data = await self.backend.get(f"papers/{paper_id}/pages/{doc_id}")
             if not data:
+                continue
+            if generation and data.get("ingest_generation") not in {None, generation}:
                 continue
             pages.append(
                 PageRecord(
@@ -591,6 +688,14 @@ class FirestoreStore:
     ) -> list[SearchHit]:
         if await self.get_paper(paper_id) is None:
             return []
+        paper_doc = await self.backend.get(f"papers/{paper_id}") or {}
+        generation = paper_doc.get("active_generation")
+
+        def _current(data: dict[str, Any]) -> bool:
+            if not generation:
+                return True
+            return data.get("ingest_generation") == generation
+
         top_k = max(1, min(top_k, 20))
         collection = f"papers/{paper_id}/chunks"
         if query_embedding:
@@ -616,12 +721,16 @@ class FirestoreStore:
                         cosine=float(similarity),
                     )
                     for doc_id, data, similarity in nearest
+                    if _current(data)
                 ]
-                hits.sort(key=lambda hit: hit.score, reverse=True)
-                return hits[:top_k]
+                if hits:
+                    hits.sort(key=lambda hit: hit.score, reverse=True)
+                    return hits[:top_k]
         rows = await self.backend.list_collection(collection)
         hits = []
         for doc_id, data in rows:
+            if not _current(data):
+                continue
             text = str(data.get("text") or "")
             lexical = _lexical(query, text)
             embedding = data.get("embedding")
@@ -881,6 +990,12 @@ class KmsKeyVault:
     async def get(self, name: str) -> str | None:
         uid = require_uid()
         doc = await self.backend.get(f"users/{uid}") or {}
+        if name in _PLAIN_PREFS:
+            prefs = doc.get("prefs") or {}
+            value = prefs.get(name)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+            return None
         secret = (doc.get("secrets") or {}).get(name)
         if isinstance(secret, dict) and secret.get("cleared"):
             return None
@@ -895,9 +1010,44 @@ class KmsKeyVault:
         value = os.environ.get(env_name, "").strip()
         return value or None
 
+    async def secret_origin(self, name: str) -> str:
+        """``user`` for an envelope, ``platform`` for a project env key, else ``none``.
+
+        Settings uses this so a platform Exa or X key is reported as configured
+        without revealing its last four characters.
+        """
+
+        if name in _PLAIN_PREFS:
+            return "none"
+        uid = require_uid()
+        doc = await self.backend.get(f"users/{uid}") or {}
+        secret = (doc.get("secrets") or {}).get(name)
+        if isinstance(secret, dict) and secret.get("cleared"):
+            return "none"
+        if isinstance(secret, dict) and secret.get("encrypted_api_key"):
+            return "user"
+        env_name = _PLATFORM_ENV.get(name)
+        if env_name and os.environ.get(env_name, "").strip():
+            return "platform"
+        return "none"
+
+    async def user_secret_hint(self, name: str) -> str | None:
+        uid = require_uid()
+        doc = await self.backend.get(f"users/{uid}") or {}
+        secret = (doc.get("secrets") or {}).get(name) or {}
+        if not isinstance(secret, dict) or not secret.get("encrypted_api_key"):
+            return None
+        last4 = secret.get("key_last4")
+        if not isinstance(last4, str) or not last4:
+            return "••••"
+        return f"••••{last4}"
+
     async def put(self, name: str, value: str) -> None:
         uid = require_uid()
         path = f"users/{uid}"
+        if name in _PLAIN_PREFS:
+            await self._put_pref(path, uid, name, value.strip())
+            return
         stored: dict[str, Any] | None
         last4: str | None
         if value.strip() == "":
@@ -922,6 +1072,25 @@ class KmsKeyVault:
             doc["uid"] = uid
             if name == "llm.api_key":
                 doc["key_last4"] = last4
+            if "plan" not in doc:
+                doc["plan"] = "free"
+            if "credit_balance_microusd" not in doc:
+                doc["credit_balance_microusd"] = 0
+            if "profile" not in doc:
+                doc["profile"] = {"email": current_email.get() or ""}
+            if "verified_at" not in doc:
+                doc["verified_at"] = utcnow_iso()
+            txn.set(path, doc, merge=True)
+
+        await self.backend.transaction(op)
+
+    async def _put_pref(self, path: str, uid: str, name: str, value: str) -> None:
+        async def op(txn: Any) -> None:
+            doc = await txn.get(path) or {}
+            prefs = dict(doc.get("prefs") or {})
+            prefs[name] = value
+            doc["prefs"] = prefs
+            doc["uid"] = uid
             if "plan" not in doc:
                 doc["plan"] = "free"
             if "credit_balance_microusd" not in doc:

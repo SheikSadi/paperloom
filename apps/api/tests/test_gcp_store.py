@@ -6,17 +6,36 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.adapters.base import IngestLeaseLost
 from app.adapters.gcp import (
     FirestoreStore,
     FirestoreUsageLedger,
     GcsBlobCache,
     arxiv_paper_id,
 )
+from app.agent.access import ManagedAccessError
 from app.config import Settings
 from app.factory import build_services
 from app.models import ChunkRecord, PageRecord, PaperRecord, ThreadRecord, MessageRecord, UsageEvent
 from app.security.identity import current_email, current_uid, lease_owner
 from tests.memory_firestore import MemoryFirestore
+
+
+class _StealLease(MemoryFirestore):
+    """Flip the ingest lock once this worker starts writing its generation."""
+
+    def __init__(self, generation: str, thief: str) -> None:
+        super().__init__()
+        self.generation = generation
+        self.thief = thief
+
+    async def set(self, path: str, data: dict, merge: bool = False) -> None:
+        await super().set(path, data, merge)
+        if data.get("ingest_generation") == self.generation and path.startswith("papers/"):
+            paper_id = path.split("/")[1]
+            lock = self.docs.get(f"papers/{paper_id}")
+            if lock is not None:
+                lock["lock_owner"] = self.thief
 
 
 @contextmanager
@@ -150,6 +169,112 @@ async def test_ready_paper_skips_a_second_parse() -> None:
         assert ready["state"] == "ready"
         pages = await store.get_pages(paper_id, 1, 1)
         assert pages[0].markdown == "# Attention"
+
+
+@pytest.mark.asyncio
+async def test_lost_ingest_lease_does_not_commit_or_clobber_the_successor() -> None:
+    paper_id = arxiv_paper_id("1706.03762")
+    backend = _StealLease("owner-a", "owner-b")
+    store = FirestoreStore(backend)
+    await backend.set(
+        f"papers/{paper_id}/chunks/owner-b_keep",
+        {
+            "id": "c_keep000000000001",
+            "paper_id": paper_id,
+            "page": 1,
+            "chunk_index": 0,
+            "text": "successor text",
+            "ingest_generation": "owner-b",
+        },
+    )
+    with as_user("user-a"):
+        lease = await store.acquire_arxiv_lease("1706.03762", "owner-a")
+        assert lease["state"] == "acquired"
+        token = lease_owner.set("owner-a")
+        try:
+            with pytest.raises(IngestLeaseLost):
+                await store.save_ingested_paper(
+                    _paper(paper_id, source="arxiv", arxiv_id="1706.03762"),
+                    _pages(paper_id),
+                    _chunks(paper_id),
+                )
+        finally:
+            lease_owner.reset(token)
+    paper = backend.docs[f"papers/{paper_id}"]
+    assert paper.get("status") != "ready"
+    assert paper.get("lock_owner") == "owner-b"
+    assert paper.get("active_generation") != "owner-a"
+    assert backend.docs[f"papers/{paper_id}/chunks/owner-b_keep"]["text"] == "successor text"
+    assert not any(
+        isinstance(data, dict) and data.get("ingest_generation") == "owner-a"
+        for data in backend.docs.values()
+    )
+
+
+@pytest.mark.asyncio
+async def test_touch_user_does_not_clear_a_key_saved_during_the_race() -> None:
+    class Race(MemoryFirestore):
+        async def get(self, path: str):
+            data = await super().get(path)
+            if path == "users/user-a" and data is None:
+                await super().set(
+                    path,
+                    {"uid": "user-a", "plan": "free", "key_last4": "1234"},
+                    merge=True,
+                )
+                return None
+            return data
+
+    backend = Race()
+    store = FirestoreStore(backend)
+    with as_user("user-a", "a@example.com"):
+        await store.ensure_user()
+    assert backend.docs["users/user-a"]["key_last4"] == "1234"
+
+
+@pytest.mark.asyncio
+async def test_free_quota_blocks_pro_and_extra_turns() -> None:
+    store = FirestoreStore(MemoryFirestore())
+    with as_user("user-a", "a@example.com"):
+        with pytest.raises(ManagedAccessError) as pro:
+            await store.consume_managed_turn(
+                model="gemini-2.5-pro",
+                email="a@example.com",
+                daily_limit=2,
+                allowlist=set(),
+            )
+        assert pro.value.status_code == 403
+        first = await store.consume_managed_turn(
+            model="gemini-2.5-flash",
+            email="a@example.com",
+            daily_limit=1,
+            allowlist=set(),
+        )
+        assert first == "gemini-2.5-flash"
+        with pytest.raises(ManagedAccessError) as capped:
+            await store.consume_managed_turn(
+                model="gemini-2.5-flash",
+                email="a@example.com",
+                daily_limit=1,
+                allowlist=set(),
+            )
+        assert capped.value.status_code == 429
+        allowed = await store.consume_managed_turn(
+            model="gemini-2.5-pro",
+            email="Ada@Example.com",
+            daily_limit=1,
+            allowlist={"ada@example.com"},
+        )
+        assert allowed == "gemini-2.5-pro"
+        user = store.backend.docs.setdefault("users/user-a", {"uid": "user-a"})
+        user["plan"] = "pro"
+        paid = await store.consume_managed_turn(
+            model="gemini-2.5-pro",
+            email="someone-else@example.com",
+            daily_limit=1,
+            allowlist=set(),
+        )
+        assert paid == "gemini-2.5-pro"
 
 
 @pytest.mark.asyncio

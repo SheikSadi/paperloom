@@ -52,13 +52,16 @@ resource "google_cloud_run_v2_service" "api" {
         value = google_kms_crypto_key.byok.id
       }
       env {
-        name = "OPENAI_API_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = google_secret_manager_secret.placeholders["openai"].secret_id
-            version = "latest"
-          }
-        }
+        name  = "FREE_DAILY_MANAGED_TURNS"
+        value = tostring(var.free_daily_managed_turns)
+      }
+      env {
+        name  = "ALLOWED_GEMINI_EMAILS"
+        value = var.allowed_gemini_emails
+      }
+      env {
+        name  = "GEMINI_MAX_OUTPUT_TOKENS"
+        value = tostring(var.gemini_max_output_tokens)
       }
       env {
         name = "EXA_API_KEY"

@@ -156,10 +156,12 @@ class ManagedGeminiProvider:
         location: str,
         model: str | None,
         client: Any | None = None,
+        max_output_tokens: int = 4096,
     ) -> None:
         self.project = project
         self.location = location
         self.model = resolve_gemini_model(model)
+        self.max_output_tokens = max(1, int(max_output_tokens))
         self._client = client
 
     def _sdk(self) -> Any:
@@ -182,7 +184,10 @@ class ManagedGeminiProvider:
         system, contents = _contents(messages)
         if not contents:
             contents = [{"role": "user", "parts": [{"text": ""}]}]
-        config: dict[str, Any] = {"temperature": 0.2}
+        config: dict[str, Any] = {
+            "temperature": 0.2,
+            "max_output_tokens": self.max_output_tokens,
+        }
         if system:
             config["system_instruction"] = system
         declarations = _function_declarations(tools)
@@ -272,8 +277,21 @@ def managed_gemini_client(settings: Any, model: str | None) -> ManagedGeminiClie
         project=settings.gcp_project,
         location=settings.gcp_region,
         model=model or settings.gemini_model,
+        max_output_tokens=getattr(settings, "gemini_max_output_tokens", 4096),
     )
     return ManagedGeminiClient(provider)
+
+
+async def _close_provider_client(provider: ManagedGeminiProvider) -> None:
+    client = provider._client
+    if client is None:
+        return
+    closer = getattr(client, "aclose", None) or getattr(client, "close", None)
+    if closer is None:
+        return
+    result = closer()
+    if hasattr(result, "__await__"):
+        await result
 
 
 async def smoke_managed_gemini(settings: Any, model: str | None):
@@ -285,18 +303,22 @@ async def smoke_managed_gemini(settings: Any, model: str | None):
         project=settings.gcp_project,
         location=settings.gcp_region,
         model=model or settings.gemini_model,
+        max_output_tokens=16,
     )
     try:
-        result = await provider.generate(
-            [{"role": "user", "content": "Reply with the single letter p."}],
-            tools=None,
+        try:
+            result = await provider.generate(
+                [{"role": "user", "content": "Reply with the single letter p."}],
+                tools=None,
+            )
+        except Exception:
+            return SmokeResult(ok=False, method="gemini", detail="Gemini could not be reached.")
+        if not result.text.strip():
+            return SmokeResult(ok=False, method="gemini", detail="Gemini returned an empty reply.")
+        return SmokeResult(
+            ok=True,
+            method="gemini",
+            detail=f"Gemini replied ({result.usage.input_tokens} in / {result.usage.output_tokens} out).",
         )
-    except Exception:
-        return SmokeResult(ok=False, method="gemini", detail="Gemini could not be reached.")
-    if not result.text.strip():
-        return SmokeResult(ok=False, method="gemini", detail="Gemini returned an empty reply.")
-    return SmokeResult(
-        ok=True,
-        method="gemini",
-        detail=f"Gemini replied ({result.usage.input_tokens} in / {result.usage.output_tokens} out).",
-    )
+    finally:
+        await _close_provider_client(provider)

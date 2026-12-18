@@ -4,10 +4,9 @@
 
 locals {
   placeholder_secrets = {
-    openai = "paperloom-openai-api-key"
-    exa    = "paperloom-exa-api-key"
-    x      = "paperloom-x-bearer-token"
-    polar  = "paperloom-polar-webhook-secret"
+    exa   = "paperloom-exa-api-key"
+    x     = "paperloom-x-bearer-token"
+    polar = "paperloom-polar-webhook-secret"
   }
 }
 

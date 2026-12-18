@@ -12,6 +12,8 @@ import json
 import time
 from dataclasses import dataclass
 
+from app.security.identity import UID_PATTERN
+
 ISSUER = "paperloom-web"
 API_AUDIENCE = "paperloom-api"
 MAX_TTL_SECONDS = 10 * 60
@@ -54,7 +56,7 @@ def sign_user_token(
 ) -> str:
     if not secret:
         raise InternalAuthError("INTERNAL_AUTH_SECRET is not configured.")
-    if not uid:
+    if not UID_PATTERN.fullmatch(uid or ""):
         raise InternalAuthError("A user id is required.")
     issued = int(time.time() if now is None else now)
     payload = {
@@ -96,7 +98,7 @@ def verify_user_token(secret: str, token: str, *, now: int | None = None) -> Use
     if payload.get("iss") != ISSUER or payload.get("aud") != API_AUDIENCE:
         raise InternalAuthError("Authentication required.")
     uid = payload.get("sub")
-    if not isinstance(uid, str) or not uid:
+    if not isinstance(uid, str) or not UID_PATTERN.fullmatch(uid):
         raise InternalAuthError("Authentication required.")
     try:
         issued = int(payload["iat"])
@@ -106,6 +108,8 @@ def verify_user_token(secret: str, token: str, *, now: int | None = None) -> Use
     if expires - issued > MAX_TTL_SECONDS or expires <= issued:
         raise InternalAuthError("Authentication required.")
     current = int(time.time() if now is None else now)
+    if issued > current + 60:
+        raise InternalAuthError("Authentication required.")
     if current >= expires:
         raise InternalAuthError("Authentication required.")
     email = payload.get("email") or ""

@@ -14,6 +14,7 @@ function sorted(payload: Record<string, string | number>): Record<string, string
 }
 
 export function signJwt(secret: string, payload: Record<string, string | number>): string {
+  if (!secret) throw new Error("INTERNAL_AUTH_SECRET is not configured.");
   const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const body = b64url(JSON.stringify(sorted(payload)));
   const signing = `${header}.${body}`;
@@ -22,6 +23,7 @@ export function signJwt(secret: string, payload: Record<string, string | number>
 }
 
 export function verifyJwt(secret: string, token: string): Record<string, unknown> {
+  if (!secret) throw new Error("INTERNAL_AUTH_SECRET is not configured.");
   const parts = token.split(".");
   if (parts.length !== 3 || parts.some((part) => part.length === 0)) {
     throw new Error("bad token");

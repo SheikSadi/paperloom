@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.adapters.base import AdapterNotReady
+from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
@@ -78,6 +79,10 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     paper = await services.store.get_paper(body.paper_id)
     if paper is None:
         raise HTTPException(status_code=404, detail="Paper not found.")
+    provider_name = (await services.vault.get("llm.provider") or "openai").strip().lower()
+    if provider_name == "gemini" and services.settings.storage == "gcp":
+        requested = (await services.vault.get("llm.model") or services.settings.default_model).strip()
+        await authorize_managed_gemini(services, requested)
 
     holder: dict[str, Any] = {"client": None}
 

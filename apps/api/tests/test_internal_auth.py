@@ -9,6 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from app.config import Settings
 from app.factory import build_services
 from app.main import create_app
+from app.security.identity import UID_PATTERN, AuthRequired, current_uid, require_uid
 from app.security.internal_auth import (
     API_AUDIENCE,
     ISSUER,
@@ -60,6 +61,34 @@ def test_verify_rejects_expiry_audience_and_secret() -> None:
     with pytest.raises(InternalAuthError):
         verify_user_token("test-secret", session_token, now=1000)
     assert API_AUDIENCE == "paperloom-api"
+
+
+def test_verify_rejects_path_uids_and_future_iat() -> None:
+    assert UID_PATTERN.fullmatch("alice/threads/t1") is None
+    payload = {
+        "aud": API_AUDIENCE,
+        "email": "ada@example.com",
+        "exp": 1300,
+        "iat": 1000,
+        "iss": ISSUER,
+        "sub": "alice/threads/t1",
+    }
+    signing = _signing_input(payload)
+    signature = hmac.new(b"test-secret", signing.encode("ascii"), hashlib.sha256).digest()
+    forged = f"{signing}.{_b64(signature)}"
+    with pytest.raises(InternalAuthError):
+        verify_user_token("test-secret", forged, now=1000)
+
+    future = sign_user_token("test-secret", "1042", "ada@example.com", now=10_000)
+    with pytest.raises(InternalAuthError):
+        verify_user_token("test-secret", future, now=10_000 - 3600)
+
+    token = current_uid.set("alice/threads/t1")
+    try:
+        with pytest.raises(AuthRequired):
+            require_uid()
+    finally:
+        current_uid.reset(token)
 
 
 @pytest.mark.asyncio
