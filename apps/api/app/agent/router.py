@@ -1,0 +1,177 @@
+"""SSE chat endpoint. The process keeps no agent session between requests."""
+
+import json
+import logging
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.adapters.base import AdapterNotReady
+from app.adapters.local import utcnow_iso
+from app.agent.react import iter_react_events
+from app.factory import Services, get_services
+from app.models import MessageRecord, ThreadRecord, UsageEvent
+from app.papers.service import new_id
+from app.security.ssrf import SSRFError, assert_safe_base_url
+
+logger = logging.getLogger(__name__)
+router = APIRouter(tags=["agent"])
+
+
+class ChatIn(BaseModel):
+    paper_id: str
+    message: str = Field(min_length=1, max_length=20000)
+    thread_id: str | None = None
+
+
+def sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _merge_trace(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for item in events:
+        tool_id = str(item.get("id") or "")
+        if tool_id not in merged:
+            order.append(tool_id)
+            merged[tool_id] = {
+                "id": tool_id,
+                "tool": item.get("tool"),
+                "args": item.get("args") or {},
+                "status": "running",
+            }
+        if "result" in item:
+            merged[tool_id]["result"] = item["result"]
+            merged[tool_id]["status"] = "done"
+        if item.get("args"):
+            merged[tool_id]["args"] = item["args"]
+    return [merged[tool_id] for tool_id in order]
+
+
+async def _llm_client(services: Services):
+    provider = (await services.vault.get("llm.provider") or "openai").strip().lower()
+    base_url = (await services.vault.get("llm.base_url") or services.settings.default_base_url).strip()
+    model = (await services.vault.get("llm.model") or services.settings.default_model).strip()
+    api_key = await services.vault.get("llm.api_key")
+    exa_key = await services.vault.get("exa.api_key")
+    x_token = await services.vault.get("x.bearer_token")
+    if provider == "gemini" or not api_key:
+        return provider, model, None, exa_key, x_token
+    safe = await assert_safe_base_url(base_url)
+    from openai import AsyncOpenAI
+
+    client = AsyncOpenAI(api_key=api_key, base_url=safe)
+    return provider, model, client, exa_key, x_token
+
+
+@router.post("/agent/chat")
+async def chat(body: ChatIn, services: Services = Depends(get_services)) -> StreamingResponse:
+    paper = await services.store.get_paper(body.paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found.")
+
+    async def events():
+        thread_id = body.thread_id
+        if thread_id:
+            thread = await services.store.get_thread(thread_id)
+            if thread is None or thread.paper_id != paper.id:
+                yield sse("error", {"message": "Thread not found for this paper."})
+                yield sse("done", {"ok": False, "thread_id": thread_id})
+                return
+        else:
+            thread_id = new_id("t")
+            title = body.message.strip().replace("\n", " ")[:80] or "New thread"
+            await services.store.create_thread(
+                ThreadRecord(
+                    id=thread_id,
+                    paper_id=paper.id,
+                    title=title,
+                    created_at=utcnow_iso(),
+                )
+            )
+        history = await services.store.list_messages(thread_id)
+        await services.store.add_message(
+            MessageRecord(
+                id=new_id("m"),
+                thread_id=thread_id,
+                role="user",
+                content=body.message,
+                created_at=utcnow_iso(),
+            )
+        )
+        try:
+            provider, model, client, exa_key, x_token = await _llm_client(services)
+        except SSRFError as exc:
+            yield sse("error", {"message": str(exc)})
+            yield sse("done", {"ok": False, "thread_id": thread_id})
+            return
+
+        parts: list[str] = []
+        trace_events: list[dict[str, Any]] = []
+        citations: list[int] = []
+        failed = False
+        async for event, data in iter_react_events(
+            store=services.store,
+            paper=paper,
+            history=history,
+            user_message=body.message,
+            client=client,
+            model=model,
+            provider=provider,
+            exa_key=exa_key,
+            x_token=x_token,
+        ):
+            if event == "token":
+                parts.append(str(data.get("text") or ""))
+            elif event in {"tool_start", "tool_result"}:
+                trace_events.append(data)
+            elif event == "citations":
+                citations = list(data.get("pages") or [])
+            elif event == "error":
+                failed = True
+            yield sse(event, data)
+
+        content = "".join(parts).strip()
+        trace = _merge_trace(trace_events)
+        message_id = None
+        if content or trace:
+            message_id = new_id("m")
+            await services.store.add_message(
+                MessageRecord(
+                    id=message_id,
+                    thread_id=thread_id,
+                    role="assistant",
+                    content=content,
+                    created_at=utcnow_iso(),
+                    citations=citations,
+                    tool_trace=trace,
+                )
+            )
+        try:
+            await services.billing.record(
+                UsageEvent(
+                    subject=paper.id,
+                    kind="agent_turn",
+                    model=model,
+                    metadata={"chars_out": len(content), "tools": len(trace)},
+                )
+            )
+        except AdapterNotReady:
+            logger.info("billing ledger not ready; turn was not metered")
+        yield sse(
+            "done",
+            {
+                "ok": not failed,
+                "thread_id": thread_id,
+                "message_id": message_id,
+            },
+        )
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

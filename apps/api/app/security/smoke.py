@@ -1,0 +1,103 @@
+"""Live BYOK check. Logs the host and status only — never the API key."""
+
+import logging
+from dataclasses import dataclass
+from urllib.parse import urljoin, urlparse
+
+import httpx
+
+from app.agent.providers import GeminiManagedProvider
+from app.security.ssrf import SSRFError, assert_safe_base_url
+
+logger = logging.getLogger(__name__)
+
+_REDIRECTS = {301, 302, 303, 307, 308}
+
+
+@dataclass(slots=True)
+class SmokeResult:
+    ok: bool
+    method: str
+    detail: str
+
+
+async def smoke_test_llm(
+    base_url: str,
+    api_key: str,
+    model: str,
+    *,
+    provider: str = "openai",
+    client: httpx.AsyncClient | None = None,
+) -> SmokeResult:
+    if provider.strip().lower() == "gemini":
+        return SmokeResult(
+            ok=False,
+            method="gemini",
+            detail=GeminiManagedProvider().refuse_message(),
+        )
+    if not api_key.strip():
+        return SmokeResult(ok=False, method="config", detail="An API key is required.")
+
+    safe = await assert_safe_base_url(base_url)
+    root = safe.rstrip("/") + "/"
+    hostname = urlparse(safe).hostname or ""
+    owns_client = client is None
+    http = client or httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0))
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        models = await _request_checked(http, "GET", urljoin(root, "models"), headers=headers)
+        logger.info("llm smoke test host=%s method=models status=%s", hostname, models.status_code)
+        if models.status_code == 200:
+            return SmokeResult(ok=True, method="models", detail="GET /models succeeded.")
+
+        payload = {
+            "model": model or "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "ping"}],
+            "max_tokens": 1,
+            "temperature": 0,
+        }
+        completion = await _request_checked(
+            http,
+            "POST",
+            urljoin(root, "chat/completions"),
+            headers={**headers, "Content-Type": "application/json"},
+            json=payload,
+        )
+        logger.info(
+            "llm smoke test host=%s method=completion status=%s",
+            hostname,
+            completion.status_code,
+        )
+        if completion.status_code < 300:
+            return SmokeResult(
+                ok=True,
+                method="completion",
+                detail="A one-token completion succeeded.",
+            )
+        return SmokeResult(
+            ok=False,
+            method="completion",
+            detail=f"The provider returned HTTP {completion.status_code}.",
+        )
+    finally:
+        if owns_client:
+            await http.aclose()
+
+
+async def _request_checked(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    **kwargs: object,
+) -> httpx.Response:
+    current = url
+    for _ in range(3):
+        await assert_safe_base_url(current)
+        response = await client.request(method, current, follow_redirects=False, **kwargs)
+        if response.status_code not in _REDIRECTS:
+            return response
+        location = response.headers.get("location")
+        if not location:
+            return response
+        current = urljoin(current, location)
+    raise SSRFError("blocked_host")

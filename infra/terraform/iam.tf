@@ -1,0 +1,55 @@
+resource "google_service_account" "api" {
+  project      = var.project_id
+  account_id   = "paperloom-api"
+  display_name = "PaperLoom API"
+}
+
+resource "google_service_account" "web" {
+  project      = var.project_id
+  account_id   = "paperloom-web"
+  display_name = "PaperLoom web"
+}
+
+resource "google_project_iam_member" "api_firestore" {
+  project = var.project_id
+  role    = "roles/datastore.user"
+  member  = "serviceAccount:${google_service_account.api.email}"
+}
+
+resource "google_storage_bucket_iam_member" "api_papers" {
+  bucket = google_storage_bucket.papers.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.api.email}"
+}
+
+resource "google_kms_crypto_key_iam_member" "api_byok" {
+  crypto_key_id = google_kms_crypto_key.byok.id
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = "serviceAccount:${google_service_account.api.email}"
+}
+
+resource "google_secret_manager_secret_iam_member" "api_secrets" {
+  for_each  = google_secret_manager_secret.placeholders
+  secret_id = each.value.secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.api.email}"
+}
+
+# The web service proxies to the API and holds no data-plane roles.
+resource "google_cloud_run_v2_service_iam_member" "api_public" {
+  count    = var.allow_unauthenticated ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.api.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}
+
+resource "google_cloud_run_v2_service_iam_member" "web_public" {
+  count    = var.allow_unauthenticated ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.web.name
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}

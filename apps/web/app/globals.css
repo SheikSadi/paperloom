@@ -1,0 +1,134 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --room: #e7e1d4;
+  --sheet: #f6f1e7;
+  --ink: #1c1915;
+  --muted: #6d6458;
+  --line: #d9d0c0;
+  --pine: #1d5c4d;
+  --clay: #a33b24;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 500px at 10% -10%, rgba(255, 252, 245, 0.9), transparent 55%),
+    radial-gradient(900px 420px at 100% 0%, rgba(29, 92, 77, 0.08), transparent 50%),
+    var(--room);
+  color: var(--ink);
+}
+
+::selection {
+  background: rgba(163, 59, 36, 0.22);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+.cite {
+  display: inline-flex;
+  align-items: center;
+  margin: 0 0.15rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: #f3e2da;
+  color: var(--clay);
+  font-family: var(--font-sans), sans-serif;
+  font-size: 0.78em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+
+.cite:hover {
+  background: #ead2c6;
+}
+
+.textLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  transform-origin: 0 0;
+  z-index: 2;
+  -webkit-text-size-adjust: none;
+}
+
+.textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0 0;
+}
+
+.textLayer ::selection {
+  background: rgba(163, 59, 36, 0.28);
+}
+
+.answer {
+  white-space: pre-wrap;
+}
+
+.reader-split {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+
+.reader-pdf {
+  flex: 0 0 var(--split, 62%);
+  min-width: 0;
+  min-height: 0;
+}
+
+.reader-chat {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.reader-handle {
+  width: 6px;
+  flex: 0 0 6px;
+  cursor: col-resize;
+  background: var(--line);
+}
+
+.reader-handle:hover,
+.reader-handle:focus-visible {
+  background: var(--pine);
+}
+
+@media (max-width: 767px) {
+  .reader-split {
+    display: block;
+  }
+
+  .reader-pdf,
+  .reader-chat {
+    height: 100%;
+  }
+
+  .reader-handle {
+    display: none;
+  }
+
+  .reader-split[data-pane="pdf"] .reader-chat,
+  .reader-split[data-pane="chat"] .reader-pdf {
+    display: none;
+  }
+}

@@ -1,0 +1,40 @@
+[project]
+name = "paperloom-api"
+version = "0.1.0"
+description = "PaperLoom API: local-first research paper reader with a ReAct assistant."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = [
+  "aiosqlite>=0.20.0",
+  "fastapi>=0.115.6",
+  "httpx>=0.28.1",
+  "openai>=1.59.0",
+  "pydantic>=2.10.4",
+  "pydantic-settings>=2.7.0",
+  "pymupdf>=1.25.1,<2",
+  "python-multipart>=0.0.20",
+  "uvicorn[standard]>=0.34.0",
+]
+
+[project.optional-dependencies]
+gcp = [
+  "google-cloud-firestore>=2.20.0",
+  "google-cloud-kms>=3.1.0",
+  "google-cloud-secret-manager>=2.21.0",
+  "google-cloud-storage>=2.19.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3.4",
+  "pytest-asyncio>=0.25.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
