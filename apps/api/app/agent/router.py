@@ -9,12 +9,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.adapters.base import AdapterNotReady
-from app.adapters.local import utcnow_iso
 from app.agent.react import iter_react_events
+from app.clock import utcnow_iso
 from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
 from app.papers.service import new_id
-from app.security.ssrf import SSRFError, assert_safe_base_url
+from app.security.http import build_openai_client
+from app.security.ssrf import SSRFError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["agent"])
@@ -60,10 +61,7 @@ async def _llm_client(services: Services):
     x_token = await services.vault.get("x.bearer_token")
     if provider == "gemini" or not api_key:
         return provider, model, None, exa_key, x_token
-    safe = await assert_safe_base_url(base_url)
-    from openai import AsyncOpenAI
-
-    client = AsyncOpenAI(api_key=api_key, base_url=safe)
+    client = await build_openai_client(base_url, api_key)
     return provider, model, client, exa_key, x_token
 
 
@@ -73,7 +71,18 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     if paper is None:
         raise HTTPException(status_code=404, detail="Paper not found.")
 
+    holder: dict[str, Any] = {"client": None}
+
     async def events():
+        try:
+            async for frame in _events():
+                yield frame
+        finally:
+            client = holder["client"]
+            if client is not None:
+                await client.close()
+
+    async def _events():
         thread_id = body.thread_id
         if thread_id:
             thread = await services.store.get_thread(thread_id)
@@ -104,6 +113,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         )
         try:
             provider, model, client, exa_key, x_token = await _llm_client(services)
+            holder["client"] = client
         except SSRFError as exc:
             yield sse("error", {"message": str(exc)})
             yield sse("done", {"ok": False, "thread_id": thread_id})

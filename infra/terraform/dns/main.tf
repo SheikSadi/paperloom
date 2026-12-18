@@ -3,6 +3,6 @@ resource "cloudflare_record" "research" {
   name    = var.hostname
   type    = "CNAME"
   content = var.target
-  proxied = true
+  proxied = var.proxied
   comment = "PaperLoom on Cloud Run (research.ai4pbd.com)"
 }

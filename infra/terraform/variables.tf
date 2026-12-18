@@ -34,10 +34,16 @@ variable "web_image" {
   default     = "us-central1-docker.pkg.dev/sheiksadi-dev/paperloom/web:latest"
 }
 
-variable "allow_unauthenticated" {
-  description = "Grant roles/run.invoker to allUsers. Org policy may forbid this."
+variable "allow_unauthenticated_web" {
+  description = "Grant roles/run.invoker on the web service to allUsers."
   type        = bool
   default     = true
+}
+
+variable "allow_unauthenticated_api" {
+  description = "Grant roles/run.invoker on the API to allUsers. Leave false: the web service account calls the API with an identity token. Opening the API publicly exposes BYOK settings before Milestone 2 auth."
+  type        = bool
+  default     = false
 }
 
 variable "domain" {

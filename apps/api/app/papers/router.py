@@ -7,7 +7,10 @@ from pydantic import BaseModel, Field
 
 from app.factory import Services, get_services
 from app.papers.arxiv import ArxivError, search_arxiv
+from app.papers.headers import content_disposition
 from app.papers.service import ingest_arxiv, ingest_upload
+
+MAX_PAGE_SPAN = 8
 
 router = APIRouter(tags=["papers"])
 
@@ -110,11 +113,10 @@ async def get_pdf(paper_id: str, services: Services = Depends(get_services)) -> 
     if data is None:
         raise HTTPException(status_code=404, detail="PDF is not in the local cache.")
     filename = paper.filename or f"{paper_id}.pdf"
-    safe_name = filename.replace('"', "")
     return Response(
         content=data,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{safe_name}"'},
+        headers={"Content-Disposition": content_disposition(filename)},
     )
 
 
@@ -131,6 +133,11 @@ async def get_pages(
         raise HTTPException(status_code=404, detail="Paper not found.")
     if end < start:
         start, end = end, start
+    if end - start + 1 > MAX_PAGE_SPAN:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Page spans are limited to {MAX_PAGE_SPAN} pages.",
+        )
     pages = await services.store.get_pages(paper_id, start, end)
     return {
         "pages": [

@@ -64,3 +64,16 @@ async def test_upload_settings_and_blocked_smoke(tmp_path) -> None:
             webhook = await client.post("/api/billing/polar/webhook", content=b"{}")
             assert webhook.status_code == 200
             assert webhook.json()["metering"] is False
+
+            bangla = await client.post(
+                "/api/papers/upload",
+                files={"file": ("গবেষণা.pdf", _pdf(), "application/pdf")},
+            )
+            assert bangla.status_code == 200
+            pdf_response = await client.get(f"/api/papers/{bangla.json()['id']}/pdf")
+            assert pdf_response.status_code == 200
+            disposition = pdf_response.headers["content-disposition"]
+            assert "filename*=UTF-8''" in disposition
+            assert "গবেষণা" not in disposition.split("filename*=")[0]
+            span = await client.get(f"/api/papers/{bangla.json()['id']}/pages?start=1&end=40")
+            assert span.status_code == 400

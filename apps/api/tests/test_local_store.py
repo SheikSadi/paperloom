@@ -1,3 +1,6 @@
+import stat
+from pathlib import Path
+
 import pytest
 
 from app.adapters.local import (
@@ -152,8 +155,38 @@ async def test_vault_falls_back_to_environment(store, monkeypatch: pytest.Monkey
     assert await vault.get("exa.api_key") == "exa-from-env"
     await vault.put("exa.api_key", "exa-from-db")
     assert await vault.get("exa.api_key") == "exa-from-db"
+    await vault.put("exa.api_key", "")
+    assert await vault.get("exa.api_key") is None
     await vault.delete("exa.api_key")
     assert await vault.get("exa.api_key") == "exa-from-env"
+
+
+@pytest.mark.asyncio
+async def test_database_files_are_private(tmp_path) -> None:
+    database = LocalDatabase(tmp_path / "paperloom.db")
+    await database.connect()
+    try:
+        assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
+        assert stat.S_IMODE(database.path.stat().st_mode) == 0o600
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_ingest_rolls_back(store) -> None:
+    papers, _vault = store
+    paper = _paper()
+    await papers.save_ingested_paper(paper, _pages(paper.id), _chunks(paper.id))
+    duplicate = _chunks(paper.id)
+    duplicate.append(duplicate[0])
+    renamed = _paper()
+    renamed.title = "Should not stick"
+    with pytest.raises(Exception):
+        await papers.save_ingested_paper(renamed, _pages(paper.id), duplicate)
+    loaded = await papers.get_paper(paper.id)
+    assert loaded is not None
+    assert loaded.title == "Attention Is All You Need"
+    await papers.save_ingested_paper(paper, _pages(paper.id), _chunks(paper.id))
 
 
 @pytest.mark.asyncio
@@ -162,6 +195,7 @@ async def test_blob_cache_roundtrip(tmp_path) -> None:
     paper_id = "p_abc123abc123abcd"
     path = await cache.put_pdf(paper_id, b"%PDF-1.4 sample")
     assert path.endswith(f"{paper_id}/paper.pdf")
+    assert stat.S_IMODE(Path(path).stat().st_mode) == 0o600
     assert await cache.get_pdf(paper_id) == b"%PDF-1.4 sample"
     await cache.delete_pdf(paper_id)
     assert await cache.get_pdf(paper_id) is None

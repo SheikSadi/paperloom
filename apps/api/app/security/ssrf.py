@@ -61,7 +61,9 @@ def validate_base_url(url: str) -> str:
     scheme = (parsed.scheme or "").lower()
     if scheme not in {"http", "https"}:
         raise SSRFError("unsupported_scheme")
-    if parsed.username or parsed.password:
+    netloc = parsed.netloc or ""
+    # `https://@1.1.1.1/v1` has an empty username, which is still userinfo.
+    if parsed.username or parsed.password or "@" in netloc:
         raise SSRFError("credentials")
     host = parsed.hostname
     if not host:
@@ -75,7 +77,26 @@ def validate_base_url(url: str) -> str:
     ):
         raise SSRFError("blocked_host")
 
-    literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None
+    port = parsed.port or (443 if scheme == "https" else 80)
+    resolve_pinned_ip(host_l, port)
+    return _normalized(parsed)
+
+
+def resolve_pinned_ip(host: str, port: int) -> str:
+    """Return one public IP for ``host``. Refuse the name if any answer is blocked.
+
+    Callers connect to this address directly so a later DNS answer cannot
+    redirect the socket onto a private or link-local IP.
+    """
+
+    host_l = host.lower().rstrip(".").split("%", 1)[0]
+    if (
+        host_l in _BLOCKED_HOSTS
+        or host_l.endswith(".localhost")
+        or host_l.endswith(".local")
+        or host_l.endswith(".internal")
+    ):
+        raise SSRFError("blocked_host")
     try:
         literal = ipaddress.ip_address(host_l)
     except ValueError:
@@ -83,20 +104,21 @@ def validate_base_url(url: str) -> str:
     if literal is not None:
         if _blocked_ip(literal):
             raise SSRFError("blocked_ip")
-        return _normalized(parsed)
-
-    port = parsed.port or (443 if scheme == "https" else 80)
+        return str(literal)
     try:
         infos = socket.getaddrinfo(host_l, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise SSRFError("unresolved") from exc
-    if not infos:
-        raise SSRFError("unresolved")
+    pinned: list[str] = []
     for info in infos:
         address = str(info[4][0]).split("%", 1)[0]
-        if _blocked_ip(ipaddress.ip_address(address)):
+        ip = ipaddress.ip_address(address)
+        if _blocked_ip(ip):
             raise SSRFError("blocked_ip")
-    return _normalized(parsed)
+        pinned.append(address)
+    if not pinned:
+        raise SSRFError("unresolved")
+    return pinned[0]
 
 
 async def assert_safe_base_url(url: str) -> str:

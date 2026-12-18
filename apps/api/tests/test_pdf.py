@@ -1,7 +1,9 @@
 import pymupdf
+import pytest
 
+from app.papers.arxiv import ArxivError
 from app.papers.chunking import chunk_pages
-from app.papers.pdf import extract_pages
+from app.papers.pdf import MAX_PDF_PAGES, extract_pages
 
 
 def _sample_pdf() -> bytes:
@@ -32,6 +34,17 @@ def test_extracts_page_text_and_markdown_headings() -> None:
     assert "masked self-attention" in pages[1].text
     assert pages[0].markdown.splitlines()[0].startswith("# Attention Is All You Need")
     assert pages[1].markdown.splitlines()[0].startswith("## Decoder Stack")
+
+
+def test_rejects_pdfs_over_the_page_cap() -> None:
+    document = pymupdf.open()
+    for _ in range(MAX_PDF_PAGES + 1):
+        document.new_page()
+    data = document.tobytes()
+    document.close()
+    with pytest.raises(ArxivError) as caught:
+        extract_pages(data)
+    assert caught.value.status_code == 413
 
 
 def test_chunks_keep_page_citations_and_cover_the_page() -> None:

@@ -46,6 +46,7 @@ export function Assistant({
   const [error, setError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const sending = useRef(false);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
@@ -56,8 +57,10 @@ export function Assistant({
   }
 
   async function send() {
+    if (sending.current) return;
     const text = draft.trim();
     if (!text && !quote) return;
+    sending.current = true;
     const quoted = quote ? `"${quote.text}" (p. ${quote.page})` : "";
     const content = [quoted, text].filter(Boolean).join("\n\n");
     setDraft("");
@@ -115,6 +118,7 @@ export function Assistant({
         setError(err instanceof Error ? err.message : "The assistant stopped.");
       }
     } finally {
+      sending.current = false;
       setStreaming(false);
       abortRef.current = null;
     }

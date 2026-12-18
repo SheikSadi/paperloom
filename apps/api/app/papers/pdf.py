@@ -5,6 +5,8 @@ import pymupdf
 from app.models import PageText
 from app.papers.arxiv import ArxivError
 
+MAX_PDF_PAGES = 500
+
 
 def extract_pages(data: bytes) -> list[PageText]:
     if not data.startswith(b"%PDF"):
@@ -16,6 +18,8 @@ def extract_pages(data: bytes) -> list[PageText]:
     try:
         if document.needs_pass:
             raise ArxivError("That PDF is encrypted.", 400)
+        if document.page_count > MAX_PDF_PAGES:
+            raise ArxivError(f"PDFs are limited to {MAX_PDF_PAGES} pages.", 413)
         pages: list[PageText] = []
         for index, page in enumerate(document, start=1):
             text = _clean(page.get_text("text") or "")

@@ -138,6 +138,15 @@ export function Reader({ paperId }: { paperId: string }) {
           onPointerDown={() => {
             dragging.current = true;
           }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              setRatio((current) => Math.max(0.32, Number((current - 0.04).toFixed(2))));
+            } else if (event.key === "ArrowRight") {
+              event.preventDefault();
+              setRatio((current) => Math.min(0.78, Number((current + 0.04).toFixed(2))));
+            }
+          }}
         />
         <div className="reader-chat">
           {loaded ? (

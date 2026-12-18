@@ -3,6 +3,8 @@
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+import httpx
+
 from app.factory import Services, get_services
 from app.security.smoke import SmokeResult, smoke_test_llm
 from app.security.ssrf import SSRFError
@@ -69,7 +71,8 @@ async def _apply_secret(services: Services, name: str, value: str | None) -> Non
     if value is None:
         return
     if value.strip() == "":
-        await services.vault.delete(name)
+        # Store an empty row so a process environment variable cannot resurrect the secret.
+        await services.vault.put(name, "")
         return
     await services.vault.put(name, value.strip())
 
@@ -117,4 +120,6 @@ async def smoke_test(
         )
     except SSRFError as exc:
         return {"ok": False, "method": "ssrf", "detail": str(exc), "reason": exc.reason}
+    except httpx.HTTPError:
+        return {"ok": False, "method": "network", "detail": "Could not connect to the provider."}
     return {"ok": result.ok, "method": result.method, "detail": result.detail}

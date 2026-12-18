@@ -106,6 +106,41 @@ async def test_smoke_refuses_redirect_to_metadata(monkeypatch: pytest.MonkeyPatc
             )
 
 
+def test_empty_userinfo_is_rejected() -> None:
+    with pytest.raises(SSRFError) as caught:
+        validate_base_url("https://@1.1.1.1/v1")
+    assert caught.value.reason == "credentials"
+
+
+def test_redact_filter_scrubs_the_message_when_args_are_empty() -> None:
+    secret = "sk-supersecretvalue1234"
+    record = logging.LogRecord(
+        name="app",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg=f"inline {secret}",
+        args=(),
+        exc_info=None,
+    )
+    assert RedactFilter().filter(record)
+    assert secret not in record.getMessage()
+    assert "[redacted]" in record.getMessage()
+
+
+def test_child_logger_does_not_leak_secrets(caplog: pytest.LogCaptureFixture) -> None:
+    from app.security.redact import install_redaction
+
+    install_redaction()
+    caplog.set_level(logging.INFO)
+    secret = "sk-supersecretvalue1234"
+    logging.getLogger("app.child").info("token %s", secret)
+    logging.getLogger("app.child").info(f"plain {secret}")
+    logging.getLogger("uvicorn.error").warning("header Bearer %s", secret)
+    assert secret not in caplog.text
+    assert "[redacted]" in caplog.text
+
+
 def test_redact_filter_hides_keys() -> None:
     record = logging.LogRecord(
         name="app",

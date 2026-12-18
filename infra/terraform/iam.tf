@@ -35,9 +35,18 @@ resource "google_secret_manager_secret_iam_member" "api_secrets" {
   member    = "serviceAccount:${google_service_account.api.email}"
 }
 
-# The web service proxies to the API and holds no data-plane roles.
+# The browser talks only to paperloom-web. That service account is the API's invoker.
+# allUsers on the API stays off until the API has its own authentication.
+resource "google_cloud_run_v2_service_iam_member" "web_invokes_api" {
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.api.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.web.email}"
+}
+
 resource "google_cloud_run_v2_service_iam_member" "api_public" {
-  count    = var.allow_unauthenticated ? 1 : 0
+  count    = var.allow_unauthenticated_api ? 1 : 0
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_service.api.name
@@ -46,7 +55,7 @@ resource "google_cloud_run_v2_service_iam_member" "api_public" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "web_public" {
-  count    = var.allow_unauthenticated ? 1 : 0
+  count    = var.allow_unauthenticated_web ? 1 : 0
   project  = var.project_id
   location = var.region
   name     = google_cloud_run_v2_service.web.name

@@ -12,7 +12,7 @@ This repository is not published through Grok Build. Hosting is Cloud Run.
 docker compose up --build
 ```
 
-Open http://localhost:3000. The API listens on http://localhost:8000. PDFs and the SQLite database live in the `paperloom-data` volume (`/app/data` inside the API container).
+Open http://localhost:3000. Compose publishes both ports on `127.0.0.1` only. The API listens on http://localhost:8000. PDFs and the SQLite database live in the `paperloom-data` volume (`/app/data` inside the API container, mode `0700`, database mode `0600`).
 
 Optional keys (`OPENAI_API_KEY`, `EXA_API_KEY`, `X_BEARER_TOKEN`) can be set in a `.env` file next to the compose file, or saved later from **Settings**. See `.env.example`.
 
@@ -94,13 +94,13 @@ The API suite covers arXiv id normalization, PyMuPDF extraction and chunking, th
 
 `infra/terraform` is the Milestone 2 layout for project `sheiksadi-dev` in `us-central1`:
 
-- Cloud Run `paperloom-web` and `paperloom-api`, `min_instances = 0`
+- Cloud Run `paperloom-web` and `paperloom-api`, `min_instances = 0`, both with a 300s timeout so SSE is not cut off. The API is invoked by the web service account, not `allUsers`.
 - Firestore Native mode
 - a private GCS bucket for the paper cache
 - a Cloud KMS key ring and `byok-envelope` key
 - Secret Manager placeholders
 - runtime service accounts limited to Firestore, that bucket, that key, and those secrets
-- `infra/terraform/dns` — Cloudflare CNAME placeholder for `research.ai4pbd.com`, applied only when a zone token exists
+- `infra/terraform/dns` — Cloudflare CNAME for `research.ai4pbd.com`, with `proxied = false` until Cloud Run finishes certificate issuance. Apply it only when a zone token exists.
 
 Nothing in this milestone applies that stack. Local mode does not need it.
 

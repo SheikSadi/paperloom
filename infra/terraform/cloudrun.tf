@@ -1,7 +1,10 @@
 resource "google_cloud_run_v2_service" "api" {
-  project             = var.project_id
-  name                = "paperloom-api"
-  location            = var.region
+  project  = var.project_id
+  name     = "paperloom-api"
+  location = var.region
+  # Public ingress so Cloud Run web can reach the API URL. Invoker IAM is the
+  # paperloom-web service account, not allUsers, unless allow_unauthenticated_api is set.
+  # Milestone 2 must attach a Google identity token on that proxy hop.
   ingress             = "INGRESS_TRAFFIC_ALL"
   deletion_protection = false
 
@@ -81,6 +84,7 @@ resource "google_cloud_run_v2_service" "api" {
   depends_on = [
     google_project_service.services,
     google_secret_manager_secret_version.placeholders,
+    google_secret_manager_secret_iam_member.api_secrets,
   ]
 }
 
@@ -93,7 +97,7 @@ resource "google_cloud_run_v2_service" "web" {
 
   template {
     service_account = google_service_account.web.email
-    timeout         = "60s"
+    timeout         = "300s"
 
     scaling {
       min_instance_count = var.min_instances

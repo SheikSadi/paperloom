@@ -109,8 +109,8 @@ async def dispatch_tool(
             return await web_search(str(args.get("query") or ""), exa_key)
         if name == "x_search":
             return await x_search(store, paper_id, str(args.get("query") or ""), x_token)
-    except ValueError:
-        return {"error": "Tool arguments were not valid numbers."}
+    except (ValueError, TypeError):
+        return {"error": "Tool arguments were not valid."}
     return {"error": f"Unknown tool '{name}'."}
 
 
@@ -166,7 +166,10 @@ async def web_search(query: str, api_key: str | None) -> dict:
         return {"configured": True, "message": "Exa could not be reached."}
     if response.status_code >= 400:
         return {"configured": True, "message": f"Exa returned HTTP {response.status_code}."}
-    payload = response.json()
+    try:
+        payload = response.json()
+    except ValueError:
+        return {"configured": True, "message": "Exa returned a response that was not JSON."}
     results = []
     for item in (payload.get("results") or [])[:5]:
         results.append(
@@ -193,9 +196,13 @@ async def x_search(store: Store, paper_id: str, query: str, token: str | None) -
     cache_key = _x_cache_key(paper_id, query)
     cached = await store.cache_get(cache_key)
     if cached:
-        payload = json.loads(cached)
-        payload["cached"] = True
-        return payload
+        try:
+            payload = json.loads(cached)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            payload["cached"] = True
+            return payload
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
             response = await client.get(
@@ -212,7 +219,10 @@ async def x_search(store: Store, paper_id: str, query: str, token: str | None) -
         return {"configured": True, "message": "X could not be reached."}
     if response.status_code >= 400:
         return {"configured": True, "message": f"X API returned HTTP {response.status_code}."}
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        return {"configured": True, "message": "X returned a response that was not JSON."}
     tweets = []
     for tweet in (data.get("data") or [])[:10]:
         tweets.append(

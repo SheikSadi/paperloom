@@ -1,9 +1,10 @@
 """Persist an arXiv download or an uploaded PDF."""
 
+import asyncio
 from pathlib import Path
 from uuid import uuid4
 
-from app.adapters.local import utcnow_iso
+from app.clock import utcnow_iso
 from app.factory import Services
 from app.models import ChunkRecord, PageRecord, PaperRecord
 from app.papers.arxiv import (
@@ -46,7 +47,7 @@ async def ingest_upload(services: Services, filename: str, data: bytes) -> Paper
     if not data.startswith(b"%PDF"):
         raise ArxivError("Upload a PDF file.", 400)
     safe_name = Path(filename or "upload.pdf").name
-    title = pdf_title(data) or Path(safe_name).stem or "Untitled PDF"
+    title = await asyncio.to_thread(pdf_title, data) or Path(safe_name).stem or "Untitled PDF"
     return await persist_pdf(
         services,
         source="upload",
@@ -74,8 +75,8 @@ async def persist_pdf(
 ) -> PaperRecord:
     if len(data) > MAX_PDF_BYTES:
         raise ArxivError("That PDF is larger than the 50 MB limit.", 413)
-    pages = extract_pages(data)
-    drafts = chunk_pages(pages)
+    pages = await asyncio.to_thread(extract_pages, data)
+    drafts = await asyncio.to_thread(chunk_pages, pages)
     existing = await services.store.get_paper_by_arxiv(arxiv_id) if arxiv_id else None
     now = utcnow_iso()
     paper = PaperRecord(

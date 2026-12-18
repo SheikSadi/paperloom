@@ -158,10 +158,13 @@ def arxiv_client() -> httpx.AsyncClient:
 
 
 async def fetch_metadata(client: httpx.AsyncClient, arxiv_id: ArxivId) -> ArxivMetadata:
-    response = await client.get(
-        "https://export.arxiv.org/api/query",
-        params={"id_list": arxiv_id.base},
-    )
+    try:
+        response = await client.get(
+            "https://export.arxiv.org/api/query",
+            params={"id_list": arxiv_id.base},
+        )
+    except httpx.HTTPError as exc:
+        raise ArxivError("arXiv could not be reached.", 502) from exc
     if response.status_code >= 400:
         raise ArxivError(f"arXiv metadata request failed ({response.status_code}).", 502)
     entries = parse_atom(response.text)
@@ -172,6 +175,13 @@ async def fetch_metadata(client: httpx.AsyncClient, arxiv_id: ArxivId) -> ArxivM
 
 async def fetch_pdf(client: httpx.AsyncClient, arxiv_id: ArxivId) -> bytes:
     url = f"https://export.arxiv.org/pdf/{arxiv_id.canonical}.pdf"
+    try:
+        return await _read_pdf(client, url)
+    except httpx.HTTPError as exc:
+        raise ArxivError("arXiv could not be reached.", 502) from exc
+
+
+async def _read_pdf(client: httpx.AsyncClient, url: str) -> bytes:
     async with client.stream("GET", url) as response:
         if response.status_code == 404:
             raise ArxivError("arXiv has no PDF for that id.", 404)
@@ -203,8 +213,11 @@ async def search_arxiv(query: str, max_results: int = 8) -> list[ArxivMetadata]:
         params = {"id_list": arxiv_id.base}
     else:
         params = {"search_query": f"all:{text}", "start": 0, "max_results": max_results}
-    async with arxiv_client() as client:
-        response = await client.get("https://export.arxiv.org/api/query", params=params)
+    try:
+        async with arxiv_client() as client:
+            response = await client.get("https://export.arxiv.org/api/query", params=params)
+    except httpx.HTTPError as exc:
+        raise ArxivError("arXiv could not be reached.", 502) from exc
     if response.status_code >= 400:
         raise ArxivError(f"arXiv search failed ({response.status_code}).", 502)
     return parse_atom(response.text)[:max_results]

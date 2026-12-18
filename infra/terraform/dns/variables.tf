@@ -20,3 +20,9 @@ variable "target" {
   type        = string
   default     = "ghs.googlehosted.com"
 }
+
+variable "proxied" {
+  description = "Cloudflare proxy (orange cloud). Leave false until Cloud Run has issued its managed certificate; proxying blocks the ACME challenge to ghs.googlehosted.com."
+  type        = bool
+  default     = false
+}

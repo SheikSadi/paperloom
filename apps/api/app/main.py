@@ -17,8 +17,8 @@ from app.papers.router import router as papers_router
 from app.security.redact import install_redaction
 from app.settings.router import router as settings_router
 
-install_redaction()
 logging.basicConfig(level=logging.INFO)
+install_redaction()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:

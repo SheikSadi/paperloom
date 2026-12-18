@@ -1,3 +1,5 @@
+# Remote state (a GCS backend) belongs here before the first real apply.
+# This skeleton keeps local state so `terraform init` does not need a bucket.
 terraform {
   required_version = ">= 1.6.0"
 

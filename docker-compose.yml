@@ -16,7 +16,7 @@ services:
       X_BEARER_TOKEN: ${X_BEARER_TOKEN:-}
       CORS_ORIGINS: http://localhost:3000
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - paperloom-data:/app/data
     healthcheck:
@@ -39,7 +39,7 @@ services:
       API_URL: http://api:8000
       PORT: "3000"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
       api:
         condition: service_healthy

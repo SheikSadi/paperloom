@@ -1,12 +1,14 @@
-"""Keep API keys out of log lines."""
+"""Keep API keys out of every logger, including children and third-party libraries."""
 
 import logging
 import re
 
 _SECRET = re.compile(
-    r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+\S+|xai-[A-Za-z0-9_\-]{6,})",
+    r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+(?!%)\S+|xai-[A-Za-z0-9_\-]{6,})",
     re.IGNORECASE,
 )
+_LOGGER_NAMES = ("", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx", "httpx2", "openai")
+_factory_installed = False
 
 
 def scrub(value: object) -> object:
@@ -19,16 +21,49 @@ class RedactFilter(logging.Filter):
     """Drop bearer tokens and OpenAI-style keys from log records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # LogRecord.args is () when the caller did not pass format arguments,
+        # so the message itself must be scrubbed too.
         if isinstance(record.args, dict):
             record.args = {key: scrub(val) for key, val in record.args.items()}
         elif isinstance(record.args, tuple):
             record.args = tuple(scrub(item) for item in record.args)
-        elif isinstance(record.msg, str):
+        if isinstance(record.msg, str):
             record.msg = _SECRET.sub("[redacted]", record.msg)
         return True
 
 
+def _attach(target: logging.Logger | logging.Handler) -> None:
+    if any(isinstance(item, RedactFilter) for item in target.filters):
+        return
+    target.addFilter(RedactFilter())
+
+
 def install_redaction() -> None:
+    """Install redaction on the record factory and on current handlers.
+
+    Logger-level filters do not run for records that propagate from a child.
+    The record factory runs for every logger, including ones configured later
+    by uvicorn, httpx, or the OpenAI SDK.
+    """
+
+    global _factory_installed
+    if not _factory_installed:
+        original = logging.getLogRecordFactory()
+
+        def factory(*args, **kwargs):
+            record = original(*args, **kwargs)
+            RedactFilter().filter(record)
+            return record
+
+        logging.setLogRecordFactory(factory)
+        _factory_installed = True
+
     root = logging.getLogger()
-    if not any(isinstance(item, RedactFilter) for item in root.filters):
-        root.addFilter(RedactFilter())
+    _attach(root)
+    for handler in root.handlers:
+        _attach(handler)
+    for name in _LOGGER_NAMES:
+        logger = logging.getLogger(name)
+        _attach(logger)
+        for handler in logger.handlers:
+            _attach(handler)

@@ -9,10 +9,12 @@ import json
 import math
 import os
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import aiosqlite
+
+from app.clock import utcnow, utcnow_iso
 
 from app.models import (
     ChunkRecord,
@@ -115,14 +117,6 @@ _PAPER_ID = re.compile(r"^p_[a-f0-9]{16,64}$")
 _FTS_TOKEN = re.compile(r"[\w]{2,}", re.UNICODE)
 
 
-def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def utcnow_iso() -> str:
-    return utcnow().replace(microsecond=0).isoformat()
-
-
 def cosine_similarity(left: list[float], right: list[float]) -> float | None:
     """Cosine similarity, or None when the vectors cannot be compared."""
 
@@ -164,12 +158,32 @@ class LocalDatabase:
 
     async def connect(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.path.parent, 0o700)
         self.conn = await aiosqlite.connect(self.path)
         self.conn.row_factory = aiosqlite.Row
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.execute("PRAGMA foreign_keys=ON")
         await self.conn.executescript(SCHEMA)
-        await self.conn.commit()
+        await self.commit()
+
+    def _restrict(self) -> None:
+        """Keep the data directory and the database unreadable by other users."""
+
+        os.chmod(self.path.parent, 0o700)
+        for candidate in (
+            self.path,
+            Path(f"{self.path}-wal"),
+            Path(f"{self.path}-shm"),
+        ):
+            if candidate.exists():
+                os.chmod(candidate, 0o600)
+
+    async def commit(self) -> None:
+        await self.db.commit()
+        self._restrict()
+
+    async def rollback(self) -> None:
+        await self.db.rollback()
 
     async def close(self) -> None:
         if self.conn is not None:
@@ -211,7 +225,15 @@ class LocalStore:
     ) -> None:
         async with self.database.lock:
             conn = self.database.db
-            await conn.execute(
+            try:
+                await self._write_ingested(conn, paper, pages, chunks)
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
+
+    async def _write_ingested(self, conn, paper: PaperRecord, pages, chunks) -> None:
+        await conn.execute(
                 """
                 INSERT INTO papers (
                     id, source, title, authors_json, abstract, arxiv_id,
@@ -242,35 +264,34 @@ class LocalStore:
                     paper.updated_at,
                 ),
             )
-            await conn.execute("DELETE FROM chunks_fts WHERE paper_id = ?", (paper.id,))
-            await conn.execute("DELETE FROM chunks WHERE paper_id = ?", (paper.id,))
-            await conn.execute("DELETE FROM pages WHERE paper_id = ?", (paper.id,))
-            for page in pages:
-                await conn.execute(
-                    "INSERT INTO pages (paper_id, page, text, markdown) VALUES (?, ?, ?, ?)",
-                    (paper.id, page.page, page.text, page.markdown),
-                )
-            for chunk in chunks:
-                embedding = json.dumps(chunk.embedding) if chunk.embedding is not None else None
-                await conn.execute(
-                    """
-                    INSERT INTO chunks (id, paper_id, page, chunk_index, text, embedding_json)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        chunk.id,
-                        paper.id,
-                        chunk.page,
-                        chunk.chunk_index,
-                        chunk.text,
-                        embedding,
-                    ),
-                )
-                await conn.execute(
-                    "INSERT INTO chunks_fts (text, chunk_id, paper_id, page) VALUES (?, ?, ?, ?)",
-                    (chunk.text, chunk.id, paper.id, chunk.page),
-                )
-            await conn.commit()
+        await conn.execute("DELETE FROM chunks_fts WHERE paper_id = ?", (paper.id,))
+        await conn.execute("DELETE FROM chunks WHERE paper_id = ?", (paper.id,))
+        await conn.execute("DELETE FROM pages WHERE paper_id = ?", (paper.id,))
+        for page in pages:
+            await conn.execute(
+                "INSERT INTO pages (paper_id, page, text, markdown) VALUES (?, ?, ?, ?)",
+                (paper.id, page.page, page.text, page.markdown),
+            )
+        for chunk in chunks:
+            embedding = json.dumps(chunk.embedding) if chunk.embedding is not None else None
+            await conn.execute(
+                """
+                INSERT INTO chunks (id, paper_id, page, chunk_index, text, embedding_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    chunk.id,
+                    paper.id,
+                    chunk.page,
+                    chunk.chunk_index,
+                    chunk.text,
+                    embedding,
+                ),
+            )
+            await conn.execute(
+                "INSERT INTO chunks_fts (text, chunk_id, paper_id, page) VALUES (?, ?, ?, ?)",
+                (chunk.text, chunk.id, paper.id, chunk.page),
+            )
 
     async def get_paper(self, paper_id: str) -> PaperRecord | None:
         cursor = await self.database.db.execute("SELECT * FROM papers WHERE id = ?", (paper_id,))
@@ -296,9 +317,13 @@ class LocalStore:
     async def delete_paper(self, paper_id: str) -> None:
         async with self.database.lock:
             conn = self.database.db
-            await conn.execute("DELETE FROM chunks_fts WHERE paper_id = ?", (paper_id,))
-            await conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
-            await conn.commit()
+            try:
+                await conn.execute("DELETE FROM chunks_fts WHERE paper_id = ?", (paper_id,))
+                await conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
 
     async def get_pages(
         self,
@@ -398,11 +423,15 @@ class LocalStore:
 
     async def create_thread(self, thread: ThreadRecord) -> None:
         async with self.database.lock:
-            await self.database.db.execute(
-                "INSERT INTO threads (id, paper_id, title, created_at) VALUES (?, ?, ?, ?)",
-                (thread.id, thread.paper_id, thread.title, thread.created_at),
-            )
-            await self.database.db.commit()
+            try:
+                await self.database.db.execute(
+                    "INSERT INTO threads (id, paper_id, title, created_at) VALUES (?, ?, ?, ?)",
+                    (thread.id, thread.paper_id, thread.title, thread.created_at),
+                )
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
 
     async def get_thread(self, thread_id: str) -> ThreadRecord | None:
         cursor = await self.database.db.execute(
@@ -437,23 +466,27 @@ class LocalStore:
 
     async def add_message(self, message: MessageRecord) -> None:
         async with self.database.lock:
-            await self.database.db.execute(
-                """
-                INSERT INTO messages (
-                    id, thread_id, role, content, citations_json, tool_trace_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    message.id,
-                    message.thread_id,
-                    message.role,
-                    message.content,
-                    json.dumps(message.citations),
-                    json.dumps(message.tool_trace),
-                    message.created_at,
-                ),
-            )
-            await self.database.db.commit()
+            try:
+                await self.database.db.execute(
+                    """
+                    INSERT INTO messages (
+                        id, thread_id, role, content, citations_json, tool_trace_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        message.id,
+                        message.thread_id,
+                        message.role,
+                        message.content,
+                        json.dumps(message.citations),
+                        json.dumps(message.tool_trace),
+                        message.created_at,
+                    ),
+                )
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
 
     async def list_messages(self, thread_id: str) -> list[MessageRecord]:
         cursor = await self.database.db.execute(
@@ -489,24 +522,32 @@ class LocalStore:
         expires = datetime.fromisoformat(row["expires_at"])
         if expires < utcnow():
             async with self.database.lock:
-                await self.database.db.execute("DELETE FROM cache WHERE key = ?", (key,))
-                await self.database.db.commit()
+                try:
+                    await self.database.db.execute("DELETE FROM cache WHERE key = ?", (key,))
+                    await self.database.commit()
+                except Exception:
+                    await self.database.rollback()
+                    raise
             return None
         return row["value"]
 
     async def cache_put(self, key: str, value: str, ttl_seconds: int) -> None:
         expires = (utcnow() + timedelta(seconds=ttl_seconds)).replace(microsecond=0).isoformat()
         async with self.database.lock:
-            await self.database.db.execute(
-                """
-                INSERT INTO cache (key, value, expires_at) VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value=excluded.value,
-                    expires_at=excluded.expires_at
-                """,
-                (key, value, expires),
-            )
-            await self.database.db.commit()
+            try:
+                await self.database.db.execute(
+                    """
+                    INSERT INTO cache (key, value, expires_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value=excluded.value,
+                        expires_at=excluded.expires_at
+                    """,
+                    (key, value, expires),
+                )
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
 
 
 class LocalBlobCache:
@@ -538,7 +579,11 @@ class LocalBlobCache:
 
 def _write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    if path.parent.parent.exists():
+        os.chmod(path.parent.parent, 0o700)
     path.write_bytes(data)
+    os.chmod(path, 0o600)
 
 
 def _remove_file(path: Path) -> None:
@@ -562,9 +607,8 @@ class LocalKeyVault:
         )
         row = await cursor.fetchone()
         if row is not None:
-            value = str(row["value"]).strip()
-            if value:
-                return value
+            # An explicit empty value is a cleared secret and must not fall back to the environment.
+            return str(row["value"]).strip() or None
         env_name = ENV_FALLBACK.get(name)
         if not env_name:
             return None
@@ -573,21 +617,29 @@ class LocalKeyVault:
 
     async def put(self, name: str, value: str) -> None:
         async with self.database.lock:
-            await self.database.db.execute(
-                """
-                INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET
-                    value=excluded.value,
-                    updated_at=excluded.updated_at
-                """,
-                (name, value, utcnow_iso()),
-            )
-            await self.database.db.commit()
+            try:
+                await self.database.db.execute(
+                    """
+                    INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value=excluded.value,
+                        updated_at=excluded.updated_at
+                    """,
+                    (name, value, utcnow_iso()),
+                )
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
 
     async def delete(self, name: str) -> None:
         async with self.database.lock:
-            await self.database.db.execute("DELETE FROM settings WHERE key = ?", (name,))
-            await self.database.db.commit()
+            try:
+                await self.database.db.execute("DELETE FROM settings WHERE key = ?", (name,))
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
 
 
 class NoOpBillingLedger:

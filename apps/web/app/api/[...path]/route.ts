@@ -14,6 +14,7 @@ const HOP = new Set([
   "upgrade",
   "host",
   "content-length",
+  "content-encoding",
 ]);
 
 function origin(): string {
