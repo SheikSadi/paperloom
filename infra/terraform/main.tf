@@ -1,3 +1,7 @@
+# Configure a restricted GCS backend (a bucket the PaperLoom service accounts
+# cannot administer) in versions.tf before the first live `terraform apply`.
+# Local state is only for `terraform validate` in CI.
+
 locals {
   services = toset([
     "run.googleapis.com",
@@ -7,6 +11,7 @@ locals {
     "secretmanager.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
+    "aiplatform.googleapis.com",
   ])
 }
 

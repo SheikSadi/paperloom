@@ -5,7 +5,9 @@ from pydantic import BaseModel, Field
 
 import httpx
 
+from app.agent.access import authorize_managed_gemini
 from app.factory import Services, get_services
+from app.security.identity import current_uid
 from app.security.smoke import SmokeResult, smoke_test_llm
 from app.security.ssrf import SSRFError
 
@@ -47,22 +49,54 @@ async def _view(services: Services) -> dict[str, object]:
     base_url = await services.vault.get(_BASE) or services.settings.default_base_url
     model = await services.vault.get(_MODEL) or services.settings.default_model
     provider = (await services.vault.get(_PROVIDER) or "openai").lower()
-    api_key = await services.vault.get(_KEY)
-    exa = await services.vault.get(_EXA)
-    x_token = await services.vault.get(_X)
-    return {
+    has_key, key_hint = await _secret_status(services, _KEY)
+    has_exa, exa_hint = await _secret_status(services, _EXA)
+    has_x, x_hint = await _secret_status(services, _X)
+    view: dict[str, object] = {
         "storage": services.settings.storage,
         "provider": provider,
         "base_url": base_url,
         "model": model,
-        "has_api_key": bool(api_key),
-        "api_key_hint": _hint(api_key),
-        "has_exa_api_key": bool(exa),
-        "exa_api_key_hint": _hint(exa),
-        "has_x_bearer_token": bool(x_token),
-        "x_bearer_token_hint": _hint(x_token),
+        "has_api_key": has_key,
+        "api_key_hint": key_hint,
+        "has_exa_api_key": has_exa,
+        "exa_api_key_hint": exa_hint,
+        "has_x_bearer_token": has_x,
+        "x_bearer_token_hint": x_hint,
         "billing_enabled": services.billing_enabled,
+        "usage": {"input_tokens": 0, "output_tokens": 0, "events": 0},
     }
+    try:
+        summary = await services.billing.summary(current_uid.get() or "local")
+    except Exception:
+        summary = None
+    if summary is not None:
+        view["usage"] = {
+            "input_tokens": summary.input_tokens,
+            "output_tokens": summary.output_tokens,
+            "events": summary.events,
+        }
+    return view
+
+
+async def _secret_status(services: Services, name: str) -> tuple[bool, str | None]:
+    """Last-4 hints are only for a key this user saved.
+
+    A platform Exa or X key is configured, but its suffix stays off the response.
+    """
+
+    origin = getattr(services.vault, "secret_origin", None)
+    hint_of = getattr(services.vault, "user_secret_hint", None)
+    if services.settings.storage == "gcp" and origin is not None and hint_of is not None:
+        kind = await origin(name)
+        if kind == "platform":
+            return True, None
+        if kind == "user":
+            return True, await hint_of(name)
+        if kind == "none":
+            return False, None
+    value = await services.vault.get(name)
+    return bool(value), _hint(value)
 
 
 async def _apply_secret(services: Services, name: str, value: str | None) -> None:
@@ -111,6 +145,12 @@ async def smoke_test(
     base_url = (body.base_url or await services.vault.get(_BASE) or services.settings.default_base_url).strip()
     model = (body.model or await services.vault.get(_MODEL) or services.settings.default_model).strip()
     api_key = body.api_key.strip() if body.api_key and body.api_key.strip() else await services.vault.get(_KEY) or ""
+    if provider == "gemini" and services.settings.storage == "gcp":
+        from app.agent.llm import smoke_managed_gemini
+
+        model = await authorize_managed_gemini(services, model)
+        result = await smoke_managed_gemini(services.settings, model)
+        return {"ok": result.ok, "method": result.method, "detail": result.detail}
     try:
         result: SmokeResult = await smoke_test_llm(
             base_url,

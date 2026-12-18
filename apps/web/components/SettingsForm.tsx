@@ -47,10 +47,8 @@ export function SettingsForm() {
       model,
     };
     if (apiKey.trim()) body.api_key = apiKey.trim();
-    if (settings?.storage === "local") {
-      if (exaKey.trim()) body.exa_api_key = exaKey.trim();
-      if (xToken.trim()) body.x_bearer_token = xToken.trim();
-    }
+    if (exaKey.trim()) body.exa_api_key = exaKey.trim();
+    if (xToken.trim()) body.x_bearer_token = xToken.trim();
     try {
       const view = await api<SettingsView>("/api/settings", {
         method: "PUT",
@@ -105,7 +103,9 @@ export function SettingsForm() {
     }
   }
 
-  const local = settings?.storage === "local";
+  const local = settings?.storage !== "gcp";
+  const managedGemini = !local && provider === "gemini";
+  const geminiModels = ["gemini-2.5-flash", "gemini-2.5-pro"];
 
   return (
     <div className="min-h-dvh">
@@ -130,13 +130,20 @@ export function SettingsForm() {
               <span className="mb-1 block text-muted">Provider</span>
               <select
                 value={provider}
-                onChange={(event) => setProvider(event.target.value)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setProvider(next);
+                  if (next === "gemini" && !local && !geminiModels.includes(model)) {
+                    setModel("gemini-2.5-flash");
+                  }
+                }}
                 className="w-full rounded-xl border border-line bg-white/70 px-3 py-2"
               >
                 <option value="openai">OpenAI-compatible</option>
-                <option value="gemini">Gemini managed (Milestone 3)</option>
+                <option value="gemini">Gemini managed</option>
               </select>
             </label>
+            {managedGemini ? null : (
             <label className="block text-sm">
               <span className="mb-1 block text-muted">Base URL</span>
               <input
@@ -148,8 +155,19 @@ export function SettingsForm() {
                 spellCheck={false}
               />
             </label>
+            )}
             <label className="block text-sm">
               <span className="mb-1 block text-muted">Model</span>
+              {managedGemini ? (
+                <select
+                  value={geminiModels.includes(model) ? model : "gemini-2.5-flash"}
+                  onChange={(event) => setModel(event.target.value)}
+                  className="w-full rounded-xl border border-line bg-white/70 px-3 py-2"
+                >
+                  <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                </select>
+              ) : (
               <input
                 value={model}
                 onChange={(event) => setModel(event.target.value)}
@@ -158,31 +176,42 @@ export function SettingsForm() {
                 autoComplete="off"
                 spellCheck={false}
               />
+              )}
             </label>
-            <label className="block text-sm">
-              <span className="mb-1 flex items-center justify-between text-muted">
-                API key
-                {settings?.has_api_key ? <span>Saved {settings.api_key_hint}</span> : <span>Not set</span>}
-              </span>
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
-                className="w-full rounded-xl border border-line bg-white/70 px-3 py-2"
-                placeholder={settings?.has_api_key ? "Leave blank to keep the saved key" : "sk-…"}
-                autoComplete="off"
-              />
-            </label>
-            {settings?.has_api_key ? (
-              <button type="button" className="text-sm text-clay" onClick={() => void clearSecret("api_key")}>
-                Clear saved API key
-              </button>
+            {managedGemini ? (
+              <p className="text-sm text-muted">
+                Gemini 2.5 runs in this project. Usage is metered on your account. A bring-your-own key stays on the OpenAI-compatible provider.
+              </p>
             ) : null}
+            {managedGemini ? null : (
+              <>
+                <label className="block text-sm">
+                  <span className="mb-1 flex items-center justify-between text-muted">
+                    API key
+                    {settings?.has_api_key ? <span>Saved {settings.api_key_hint}</span> : <span>Not set</span>}
+                  </span>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    className="w-full rounded-xl border border-line bg-white/70 px-3 py-2"
+                    placeholder={settings?.has_api_key ? "Leave blank to keep the saved key" : "sk-…"}
+                    autoComplete="off"
+                  />
+                </label>
+                {settings?.has_api_key ? (
+                  <button type="button" className="text-sm text-clay" onClick={() => void clearSecret("api_key")}>
+                    Clear saved API key
+                  </button>
+                ) : null}
+              </>
+            )}
 
-            {local ? (
-              <div className="space-y-4 border-t border-line pt-4">
+            <div className="space-y-4 border-t border-line pt-4">
                 <p className="text-sm text-muted">
-                  Optional tools for this local desk. On Cloud Run these move to Secret Manager.
+                  {local
+                    ? "Optional tools for this desk. They are stored locally and never written to logs."
+                    : "Optional tools for this account. Saved values are envelope-encrypted. Leave them empty to use the project secrets."}
                 </p>
                 <SecretField
                   label="Exa API key"
@@ -201,7 +230,6 @@ export function SettingsForm() {
                   onClear={() => void clearSecret("x_bearer_token")}
                 />
               </div>
-            ) : null}
 
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <button type="submit" className="rounded-full bg-pine px-4 py-2 text-sm text-sheet">
@@ -219,15 +247,19 @@ export function SettingsForm() {
 
         <aside className="rounded-2xl border border-dashed border-line bg-sheet/70 p-6">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted">Managed reading</p>
-          <h2 className="mt-2 font-display text-3xl tracking-tight">Cloud Run, later.</h2>
+          <h2 className="mt-2 font-display text-3xl tracking-tight">
+            {local ? "This desk stays local." : "Hosted desk."}
+          </h2>
           <p className="mt-3 text-sm leading-6 text-muted">
-            The managed desk for research.ai4pbd.com runs statelessly in <span className="text-ink">sheiksadi-dev</span>,
-            us-central1. Billing through Polar.sh and the Gemini tier arrive in Milestone 3.
-            This local desk does not meter usage.
+            {local
+              ? "Local mode does not call Gemini or meter usage. The hosted desk at research.ai4pbd.com runs Gemini 2.5 in sheiksadi-dev, us-central1."
+              : "Gemini 2.5 runs in sheiksadi-dev, us-central1. Bring-your-own keys are envelope-encrypted with Cloud KMS. Each turn is written to your usage log."}
           </p>
           <dl className="mt-6 space-y-3 text-sm">
             <Row label="Storage" value={settings?.storage ?? "…"} />
-            <Row label="Billing" value={settings?.billing_enabled ? "Polar.sh" : "Off"} />
+            <Row label="Billing" value={settings?.billing_enabled ? "Usage log" : "Off"} />
+            <Row label="Input tokens" value={String(settings?.usage?.input_tokens ?? 0)} />
+            <Row label="Output tokens" value={String(settings?.usage?.output_tokens ?? 0)} />
             <Row label="Project" value="sheiksadi-dev" />
             <Row label="Region" value="us-central1" />
           </dl>

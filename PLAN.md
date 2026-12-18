@@ -19,9 +19,11 @@ This milestone. One command (`docker compose up --build`) with `STORAGE=local` a
 
 Turn the skeletons into the deployment at `research.ai4pbd.com` without changing the HTTP API.
 
-- Firestore Native store for papers, pages, chunks, threads, and messages.
-- GCS blob cache on the Terraform bucket.
-- Cloud KMS envelope encryption: a data key wraps each BYOK secret with AES-GCM; Cloud KMS wraps the data key. Secret Manager holds the envelopes.
+- Firestore Native store for papers, pages, chunks, per-user threads, and usage events, with a vector index and an arXiv ingest lease.
+- GCS blob cache on the Terraform bucket for the shared PDF and extracted Markdown.
+- Cloud KMS envelope encryption: a data key wraps each BYOK secret with AES-256-GCM; Cloud KMS wraps the data key. The envelope lives on `users/{uid}`.
+- Google sign-in on the web app and a short-lived HMAC user assertion to the API. Local mode does not require it.
+- Managed Gemini (`gemini-2.5-flash`, `gemini-2.5-pro`) with token usage written to Firestore.
 - `STORAGE=gcp` factory selects those adapters. Local mode stays free of Google client imports.
 - Build and deploy the two Dockerfiles to Cloud Run in `sheiksadi-dev` / `us-central1` with `min_instances = 0`.
 - Apply `infra/terraform`, then the Cloudflare CNAME module for `research.ai4pbd.com`.
@@ -32,8 +34,7 @@ Turn the skeletons into the deployment at `research.ai4pbd.com` without changing
 The hosted desk, for people who do not bring a key.
 
 - `PolarBillingLedger`: verify Polar.sh webhooks, record the plan, and meter agent turns. The webhook route is already mounted.
-- Gemini managed provider behind `provider=gemini`, using the project in `us-central1`. The local loop already refuses that provider with an explicit message.
-- Quotas and a small usage summary on the Settings page, which today shows the billing placeholder.
+- Quotas on top of the Firestore usage log. Gemini itself is already callable on the hosted desk.
 - Keep BYOK available on the same deployment. Managed and BYOK must not share secret storage.
 
 ## Milestone 4 — Library and reading tools

@@ -51,3 +51,40 @@ variable "domain" {
   type        = string
   default     = "research.ai4pbd.com"
 }
+
+variable "google_oauth_client_id" {
+  description = "Google OAuth client id for the hosted desk. Replace the placeholder before sign-in traffic."
+  type        = string
+  default     = "replace-me"
+}
+
+variable "google_oauth_client_secret" {
+  description = "Google OAuth client secret. Stored in Secret Manager; replace the placeholder before sign-in traffic."
+  type        = string
+  sensitive   = true
+  default     = "replace-me"
+}
+
+variable "free_daily_managed_turns" {
+  description = "UTC-day cap on managed Gemini turns for plan=free accounts."
+  type        = number
+  default     = 20
+}
+
+variable "allowed_gemini_emails" {
+  description = "Comma-separated emails that may use Gemini Pro and are exempt from the free daily turn cap. Empty allows no exemptions."
+  type        = string
+  default     = ""
+}
+
+variable "gemini_max_output_tokens" {
+  description = "Hard cap on managed Gemini output tokens for a chat turn."
+  type        = number
+  default     = 4096
+}
+
+variable "firestore_vector_dimension" {
+  description = "Dimension of the Firestore vector index on papers/{id}/chunks.embedding."
+  type        = number
+  default     = 768
+}

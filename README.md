@@ -62,9 +62,9 @@ browser
 | `KeyVault` | SQLite settings, then `.env` / process environment |
 | `BillingLedger` | `NoOpBillingLedger` — calls are recorded nowhere |
 
-`STORAGE=gcp` constructs the Firestore, GCS, and Cloud KMS skeletons in `app/adapters/gcp.py` and the Polar.sh ledger in `app/billing/polar.py`. Those methods raise a clear "not implemented" error. Importing them does not import a Google Cloud client. The factory imports that module only when `STORAGE=gcp`.
+`STORAGE=gcp` uses Firestore, a shared GCS paper cache, and Cloud KMS envelope encryption. Google client libraries are imported only inside those methods, and only after the factory selects GCP. `STORAGE=local` does not import them and does not require Google sign-in. On Cloud Run the web service sends a Google identity token to the API and a short-lived HMAC user assertion (`X-PaperLoom-User-Token`) so every Firestore read is scoped to the signed-in uid. Gemini 2.5 Flash and Pro are the managed models; an OpenAI-compatible base URL still works as bring-your-own.
 
-The assistant loop is stateless: each request loads the thread from the store, streams Server-Sent Events (`tool_start`, `tool_result`, `token`, `citations`, `done`, `error`), and exits. Gemini's managed tier is a stub until Milestone 3.
+The assistant loop is stateless: each request loads the thread from the store, streams Server-Sent Events (`tool_start`, `tool_result`, `token`, `citations`, `done`, `error`), and exits. Local mode still refuses `provider=gemini`. The hosted desk calls Vertex Gemini and records `input_tokens` and `output_tokens`.
 
 ```mermaid
 flowchart LR

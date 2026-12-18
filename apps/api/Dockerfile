@@ -15,7 +15,7 @@ RUN apt-get update \
     && useradd --create-home --uid 10001 --shell /usr/sbin/nologin paperloom
 
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev
+RUN uv sync --frozen --no-dev --extra gcp
 
 COPY app ./app
 COPY docker-entrypoint.sh /entrypoint.sh

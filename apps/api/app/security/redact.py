@@ -17,6 +17,29 @@ def scrub(value: object) -> object:
     return value
 
 
+def _scrub_traceback(record: logging.LogRecord) -> None:
+    """Scrub secrets out of exception text before a handler formats the record.
+
+    ``logger.exception`` stores the traceback on ``exc_info`` and leaves
+    ``exc_text`` empty until format time. Formatting it here lets the same
+    filter that scrubs the message also scrub the traceback. The stdlib
+    formatter keeps a pre-set ``exc_text`` instead of rendering ``exc_info``
+    again.
+    """
+
+    exc_info = record.exc_info
+    if exc_info and not record.exc_text:
+        try:
+            record.exc_text = logging.Formatter().formatException(exc_info)
+        except Exception:
+            return
+    if isinstance(record.exc_text, str):
+        record.exc_text = _SECRET.sub("[redacted]", record.exc_text)
+    stack = getattr(record, "stack_info", None)
+    if isinstance(stack, str):
+        record.stack_info = _SECRET.sub("[redacted]", stack)
+
+
 class RedactFilter(logging.Filter):
     """Drop bearer tokens and OpenAI-style keys from log records."""
 
@@ -29,6 +52,7 @@ class RedactFilter(logging.Filter):
             record.args = tuple(scrub(item) for item in record.args)
         if isinstance(record.msg, str):
             record.msg = _SECRET.sub("[redacted]", record.msg)
+        _scrub_traceback(record)
         return True
 
 

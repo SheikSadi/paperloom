@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { TopBar } from "@/components/TopBar";
 import { api } from "@/lib/api";
-import type { ArxivHit, Paper } from "@/lib/types";
+import type { ArxivHit, Paper, SessionView } from "@/lib/types";
 
 const LOOKS_LIKE_ID =
   /^(?:arxiv:)?(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?\/\d{7}(?:v\d+)?)$/i;
@@ -30,12 +30,23 @@ export function HomeDesk() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [hosted, setHosted] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
   const dragDepth = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
-    api<{ papers: Paper[] }>("/api/papers")
-      .then((body) => {
+    fetch("/api/auth/session")
+      .then((response) => response.json())
+      .then(async (session: SessionView) => {
+        if (cancelled) return;
+        const gcp = session.storage === "gcp";
+        setHosted(gcp);
+        if (gcp && !session.user) {
+          setSignedOut(true);
+          return;
+        }
+        const body = await api<{ papers: Paper[] }>("/api/papers");
         if (!cancelled) setPapers(body.papers);
       })
       .catch(() => {
@@ -121,12 +132,14 @@ export function HomeDesk() {
         dragDepth.current = 0;
         setDragging(false);
         const file = event.dataTransfer.files?.[0];
-        if (file) void upload(file);
+        if (file && !signedOut) void upload(file);
       }}
     >
       <TopBar />
       <main className="mx-auto flex w-full max-w-3xl flex-col px-5 pb-24 pt-10 sm:px-8 sm:pt-16">
-        <p className="text-xs font-semibold uppercase tracking-[0.22em] text-pine">Local desk</p>
+        <p className="text-xs font-semibold uppercase tracking-[0.22em] text-pine">
+          {hosted ? "Hosted desk" : "Local desk"}
+        </p>
         <h1 className="mt-3 max-w-xl font-display text-5xl leading-[1.05] tracking-tight text-ink sm:text-6xl">
           Read the paper.
           <span className="block text-pine">Keep the page.</span>
@@ -136,7 +149,17 @@ export function HomeDesk() {
           text and cites the page it used.
         </p>
 
+        {signedOut ? (
+          <a
+            href="/api/auth/google/start?next=/"
+            className="mt-10 inline-flex rounded-full bg-ink px-5 py-2.5 text-sm text-sheet hover:bg-pine"
+          >
+            Sign in with Google
+          </a>
+        ) : null}
+
         <form
+          hidden={signedOut}
           onSubmit={onSubmit}
           className={`mt-10 rounded-2xl border bg-sheet p-3 shadow-sheet transition ${
             dragging ? "border-pine" : "border-line"
@@ -184,14 +207,14 @@ export function HomeDesk() {
           </div>
         </form>
 
-        {busy ? <p className="mt-4 text-sm text-pine">{busy}</p> : null}
+        {signedOut ? null : busy ? <p className="mt-4 text-sm text-pine">{busy}</p> : null}
         {error ? (
           <p className="mt-4 rounded-xl border border-clay/30 bg-[#f8ece7] px-4 py-3 text-sm text-clay">
             {error}
           </p>
         ) : null}
 
-        {hits ? (
+        {!signedOut && hits ? (
           <section className="mt-10">
             <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-muted">
               arXiv
@@ -221,6 +244,7 @@ export function HomeDesk() {
           </section>
         ) : null}
 
+        {signedOut ? null : (
         <section className="mt-14">
           <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-muted">
             Recently opened
@@ -244,6 +268,7 @@ export function HomeDesk() {
             </ul>
           )}
         </section>
+        )}
       </main>
     </div>
   );

@@ -4,9 +4,11 @@ import asyncio
 from pathlib import Path
 from uuid import uuid4
 
+from app.adapters.base import IngestLeaseLost
 from app.clock import utcnow_iso
 from app.factory import Services
 from app.models import ChunkRecord, PageRecord, PaperRecord
+from app.security.identity import lease_owner
 from app.papers.arxiv import (
     MAX_PDF_BYTES,
     ArxivError,
@@ -26,20 +28,72 @@ def new_id(prefix: str) -> str:
 
 async def ingest_arxiv(services: Services, identifier: str) -> PaperRecord:
     arxiv_id = normalize_arxiv_id(identifier)
-    async with arxiv_client() as client:
-        metadata = await fetch_metadata(client, arxiv_id)
-        pdf = await fetch_pdf(client, arxiv_id)
-    return await persist_pdf(
-        services,
-        source="arxiv",
-        data=pdf,
-        title=metadata.title,
-        authors=metadata.authors,
-        abstract=metadata.summary,
-        arxiv_id=arxiv_id.base,
-        published=metadata.published,
-        filename=f"{arxiv_id.canonical}.pdf",
-    )
+    acquire = getattr(services.store, "acquire_arxiv_lease", None)
+    if acquire is None:
+        async with arxiv_client() as client:
+            metadata = await fetch_metadata(client, arxiv_id)
+            pdf = await fetch_pdf(client, arxiv_id)
+        return await persist_pdf(
+            services,
+            source="arxiv",
+            data=pdf,
+            title=metadata.title,
+            authors=metadata.authors,
+            abstract=metadata.summary,
+            arxiv_id=arxiv_id.base,
+            published=metadata.published,
+            filename=f"{arxiv_id.canonical}.pdf",
+        )
+    return await _ingest_arxiv_once(services, arxiv_id)
+
+
+async def _ingest_arxiv_once(services: Services, arxiv_id) -> PaperRecord:
+    """One shared parse per arXiv id. The Firestore lease blocks a second writer."""
+
+    owner = new_id("l")
+    paper_id = ""
+    acquired = False
+    for _ in range(30):
+        lease = await services.store.acquire_arxiv_lease(arxiv_id.base, owner, ttl_seconds=180)
+        paper_id = lease["paper_id"]
+        if lease["state"] == "ready":
+            paper = await services.store.get_paper(paper_id)
+            if paper is not None:
+                remember = getattr(services.store, "remember_paper", None)
+                if remember is not None:
+                    await remember(paper)
+                return paper
+        if lease["state"] == "acquired":
+            acquired = True
+            break
+        await asyncio.sleep(0.25)
+    if not acquired:
+        raise ArxivError("This paper is already being prepared. Try again in a moment.", 409)
+    token = lease_owner.set(owner)
+    try:
+        async with arxiv_client() as client:
+            metadata = await fetch_metadata(client, arxiv_id)
+            pdf = await fetch_pdf(client, arxiv_id)
+        return await persist_pdf(
+            services,
+            source="arxiv",
+            data=pdf,
+            title=metadata.title,
+            authors=metadata.authors,
+            abstract=metadata.summary,
+            arxiv_id=arxiv_id.base,
+            published=metadata.published,
+            filename=f"{arxiv_id.canonical}.pdf",
+        )
+    except IngestLeaseLost as exc:
+        raise ArxivError("This paper is already being prepared. Try again in a moment.", 409) from exc
+    except Exception:
+        release = getattr(services.store, "release_arxiv_lease", None)
+        if release is not None and paper_id:
+            await release(paper_id, owner)
+        raise
+    finally:
+        lease_owner.reset(token)
 
 
 async def ingest_upload(services: Services, filename: str, data: bytes) -> PaperRecord:
@@ -113,4 +167,8 @@ async def persist_pdf(
         if existing is None:
             await services.blobs.delete_pdf(paper.id)
         raise
+    put_markdown = getattr(services.blobs, "put_markdown", None)
+    if put_markdown is not None:
+        markdown = "\n\n".join(page.markdown for page in pages if page.markdown.strip())
+        await put_markdown(paper.id, markdown)
     return paper

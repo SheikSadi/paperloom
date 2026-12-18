@@ -20,7 +20,11 @@ from app.models import (
 
 
 class AdapterNotReady(NotImplementedError):
-    """Raised by skeletons that Milestones 2 and 3 fill in."""
+    """Raised by skeletons that a later milestone fills in."""
+
+
+class IngestLeaseLost(Exception):
+    """Another worker holds the arXiv ingest lease for this paper."""
 
 
 class Store(Protocol):

@@ -6,3 +6,21 @@ resource "google_firestore_database" "paperloom" {
 
   depends_on = [google_project_service.services]
 }
+
+# Collection-group index so find_nearest can run on papers/{paper_id}/chunks.
+resource "google_firestore_index" "chunk_embedding" {
+  project     = var.project_id
+  database    = google_firestore_database.paperloom.name
+  collection  = "chunks"
+  query_scope = "COLLECTION_GROUP"
+
+  fields {
+    field_path = "embedding"
+    vector_config {
+      dimension = var.firestore_vector_dimension
+      flat {}
+    }
+  }
+
+  depends_on = [google_firestore_database.paperloom]
+}
