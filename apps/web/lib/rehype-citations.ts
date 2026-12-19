@@ -8,7 +8,7 @@ type HastNode = {
   children?: HastNode[];
 };
 
-const SKIP_TAGS = new Set(["code", "pre", "script", "style", "math"]);
+const SKIP_TAGS = new Set(["a", "code", "pre", "script", "style", "math"]);
 
 function classNames(node: HastNode): string[] {
   const value = node.properties?.className;

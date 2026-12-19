@@ -60,8 +60,25 @@ def test_goog_and_api_key_header_values_are_redacted() -> None:
     assert "model=gemini" in form_scrubbed
 
 
+def test_bare_hash_and_access_token_secrets_are_redacted() -> None:
+    assert "plain-secret-value" not in scrub_text("key=plain-secret-value")
+    assert scrub_text("key=plain-secret-value") == "key=[redacted]"
+    assert scrub_text("callback#key=plain-secret-value") == "callback#key=[redacted]"
+    assert "tok_live_secret" not in scrub_text("access_token=tok_live_secret")
+    assert scrub_text("access_token=tok_live_secret") == "access_token=[redacted]"
+    quoted = 'api_key="my secret value"'
+    quoted_scrubbed = scrub_text(quoted)
+    assert "my secret value" not in quoted_scrubbed
+    assert quoted_scrubbed == 'api_key="[redacted]"'
+    spaced = 'access_token="quoted value with spaces"'
+    spaced_scrubbed = scrub_text(spaced)
+    assert "quoted value with spaces" not in spaced_scrubbed
+    assert "[redacted]" in spaced_scrubbed
+
+
 def test_redaction_leaves_ordinary_text_alone() -> None:
     text = "The key insight is on page 5. Ask the author for a key finding, not a password."
     assert scrub_text(text) == text
     assert scrub_text("monkey=banana") == "monkey=banana"
     assert scrub_text("api_key field is required") == "api_key field is required"
+    assert scrub_text("the access token expired") == "the access token expired"

@@ -7,39 +7,52 @@ _SECRET = re.compile(
     r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+(?!%)\S+|xai-[A-Za-z0-9_\-]{6,}|AIza[0-9A-Za-z_\-]{20,})",
     re.IGNORECASE,
 )
-_QUERY_KEY = re.compile(r"(?i)([?&]key=)([^&\s\"']+)")
+_QUERY_KEY = re.compile(
+    r"""(?ix)
+    (?<![A-Za-z0-9_])
+    (
+        (?:[?&#]|\b)
+        (?:key|access_token)
+        =
+    )
+    (?:
+        "([^"]*)"
+      | '([^']*)'
+      | ([^\s&"'#]+)
+    )
+    """
+)
 _LABELED_KEY = re.compile(
     r"""(?ix)
     (
         ["']?
-        (?:x-goog-api-key|api[_-]?key)
+        (?:x-goog-api-key|api[_-]?key|access[_-]?token)
         ["']?
         \s*[:=]\s*
     )
-    (["']?)
-    ([^\s"',}&]+)
-    (["']?)
+    (?:
+        "([^"]*)"
+      | '([^']*)'
+      | ([^\s"',}&]+)
+    )
     """
 )
 _LOGGER_NAMES = ("", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx", "httpx2", "openai")
 _factory_installed = False
 
 
-def _redact_labeled(match: re.Match[str]) -> str:
-    prefix, open_quote, _value, close_quote = match.groups()
-    quote = open_quote or close_quote
-    if open_quote and close_quote and open_quote != close_quote:
-        quote_open, quote_close = open_quote, close_quote
-    elif quote:
-        quote_open = quote_close = quote
-    else:
-        quote_open = quote_close = ""
-    return f"{prefix}{quote_open}[redacted]{quote_close}"
+def _quoted_secret(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    if match.group(2) is not None:
+        return f'{prefix}"[redacted]"'
+    if match.group(3) is not None:
+        return f"{prefix}'[redacted]'"
+    return f"{prefix}[redacted]"
 
 
 def scrub_text(value: str) -> str:
-    redacted = _LABELED_KEY.sub(_redact_labeled, value)
-    redacted = _QUERY_KEY.sub(r"\1[redacted]", redacted)
+    redacted = _LABELED_KEY.sub(_quoted_secret, value)
+    redacted = _QUERY_KEY.sub(_quoted_secret, redacted)
     return _SECRET.sub("[redacted]", redacted)
 
 

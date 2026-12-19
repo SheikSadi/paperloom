@@ -98,6 +98,10 @@ export function CitedText({
                 </a>
               );
             },
+            img({ alt }) {
+              const label = typeof alt === "string" && alt.trim() ? alt.trim() : "image";
+              return <span>{`[image: ${label}]`}</span>;
+            },
             table({ children }) {
               return (
                 <div className="answer-table">

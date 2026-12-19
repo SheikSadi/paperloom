@@ -26,7 +26,7 @@ export function parseCitation(raw: string): CiteChip[] | null {
     const end = match[2] ? Number(match[2]) : null;
     if (!Number.isInteger(start) || start < 1) return null;
     if (end != null) {
-      if (!Number.isInteger(end) || end < 1) return null;
+      if (!Number.isInteger(end) || end < start) return null;
       chips.push({ label: `pp. ${start}–${end}`, page: start });
     } else {
       chips.push({ label: `p. ${start}`, page: start });

@@ -25,6 +25,8 @@ test("leaves ordinary brackets and incomplete citations alone", () => {
   assert.equal(parseCitation("(2020)"), null);
   assert.equal(parseCitation("[p. ]"), null);
   assert.equal(parseCitation("[p. 5"), null);
+  assert.equal(parseCitation("[pp. 5-3]"), null);
+  assert.equal(parseCitation("[pp. 5–3]"), null);
   const split = splitCitations("See [p. 5] and [note] plus [p. 1, p. 2].");
   assert.deepEqual(
     split.map((segment) => (segment.type === "cite" ? segment.label : segment.value)),

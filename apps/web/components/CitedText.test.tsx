@@ -66,6 +66,35 @@ test("does not turn citations inside code or math into chips", () => {
   assert.equal(chips.length, 1);
 });
 
+test("renders currency as prose and keeps single-dollar math", () => {
+  for (const text of ["Costs $5 and $10 per paper.", "$0.75/$3.75", "Input $3, output $15."]) {
+    const html = htmlFor(text);
+    assert.equal(html.includes("katex"), false);
+    assert.match(html, /\$\d/);
+  }
+  assert.match(htmlFor("Costs $5 and $10 per paper."), /Costs \$5 and \$10 per paper/);
+  assert.match(htmlFor("$0.75/$3.75"), /\$0\.75\/\$3\.75/);
+  assert.match(htmlFor("Input $3, output $15."), /Input \$3, output \$15/);
+
+  for (const text of ["$M \\geq 2$", "$2^n$", "$\\rho = 1$", "\\(a+b\\)", "$$e=f$$"]) {
+    const html = htmlFor(text);
+    assert.match(html, /class="katex"/);
+  }
+});
+
+test("does not render remote markdown images", () => {
+  const html = htmlFor("![x](https://evil.example/pixel.png)");
+  assert.equal(html.includes("<img"), false);
+  assert.match(html, /\[image: x\]/);
+});
+
+test("does not nest citation buttons inside markdown links", () => {
+  const html = htmlFor("See [note [p. 5]](https://arxiv.org/abs/1706.03762).");
+  assert.match(html, /<a [^>]*href="https:\/\/arxiv.org\/abs\/1706.03762"/);
+  assert.equal(html.includes("<button"), false);
+  assert.match(html, /\[p\. 5\]/);
+});
+
 test("does not inject raw HTML from assistant markdown", () => {
   const html = htmlFor('Hello <img src=x onerror=alert(1)> and <script>alert(1)</script>');
   assert.equal(html.includes("<img"), false);
