@@ -14,22 +14,49 @@ export function isGcp(storage = process.env.STORAGE): boolean {
   return (storage || "local").trim().toLowerCase() === "gcp";
 }
 
+export function envValue(value: string | null | undefined): string {
+  return (value || "").trim();
+}
+
+export function googleClientId(): string {
+  return envValue(process.env.GOOGLE_CLIENT_ID);
+}
+
+export function googleClientSecret(): string {
+  return envValue(process.env.GOOGLE_CLIENT_SECRET);
+}
+
+export function internalAuthSecret(): string {
+  return envValue(process.env.INTERNAL_AUTH_SECRET);
+}
+
 export function isConfiguredSecret(value: string | null | undefined): boolean {
-  const text = (value || "").trim().toLowerCase();
+  const text = envValue(value).toLowerCase();
   return text.length > 0 && text !== "replace-me";
+}
+
+export function googleOAuthConfigured(): boolean {
+  return (
+    isConfiguredSecret(googleClientId()) &&
+    isConfiguredSecret(googleClientSecret()) &&
+    isConfiguredSecret(internalAuthSecret())
+  );
 }
 
 export function authOrigin(): string {
   return (
-    process.env.AUTH_URL ||
-    process.env.AUTH_ORIGIN ||
-    process.env.PAPERLOOM_PUBLIC_URL ||
+    envValue(process.env.AUTH_URL) ||
+    envValue(process.env.AUTH_ORIGIN) ||
+    envValue(process.env.PAPERLOOM_PUBLIC_URL) ||
     "http://localhost:3000"
   ).replace(/\/$/, "");
 }
 
 export function apiBaseUrl(): string {
-  return (process.env.API_URL || process.env.PAPERLOOM_API_URL || "http://localhost:8000").replace(/\/$/, "");
+  return (envValue(process.env.API_URL) || envValue(process.env.PAPERLOOM_API_URL) || "http://localhost:8000").replace(
+    /\/$/,
+    "",
+  );
 }
 
 export function safeNext(value: string | null | undefined): string {
@@ -54,7 +81,7 @@ export function cookieFlags(maxAge: number): {
 }
 
 function secret(): string {
-  return process.env.INTERNAL_AUTH_SECRET || "";
+  return internalAuthSecret();
 }
 
 export function readSessionToken(token: string | undefined, now = Math.floor(Date.now() / 1000)): SessionUser | null {
@@ -125,6 +152,17 @@ export function readOAuthState(token: string | undefined, expectedState: string,
   }
 }
 
+export function inspectOAuthState(
+  token: string | undefined,
+  expectedState: string,
+  now = Math.floor(Date.now() / 1000),
+): { ok: true; verifier: string; next: string } | { ok: false; stage: "missing_oauth_cookie" | "state_mismatch" } {
+  if (!token) return { ok: false, stage: "missing_oauth_cookie" };
+  const parsed = readOAuthState(token, expectedState, now);
+  if (!parsed) return { ok: false, stage: "state_mismatch" };
+  return { ok: true, ...parsed };
+}
+
 export function newPkce(): { verifier: string; challenge: string; state: string } {
   const verifier = randomBytes(32).toString("base64url");
   const challenge = createHash("sha256").update(verifier).digest("base64url");
@@ -134,7 +172,7 @@ export function newPkce(): { verifier: string; challenge: string; state: string 
 
 export function googleAuthUrl(challenge: string, state: string): string {
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  url.searchParams.set("client_id", process.env.GOOGLE_CLIENT_ID || "");
+  url.searchParams.set("client_id", googleClientId());
   url.searchParams.set("redirect_uri", `${authOrigin()}/api/auth/google/callback`);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("scope", "openid email profile");

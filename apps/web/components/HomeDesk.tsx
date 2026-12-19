@@ -2,9 +2,12 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { HomeDeskChrome } from "@/components/HomeDeskChrome";
+import { useSession } from "@/components/SessionProvider";
 import { TopBar } from "@/components/TopBar";
 import { api } from "@/lib/api";
-import type { ArxivHit, Paper, SessionView } from "@/lib/types";
+import { deskFlags } from "@/lib/auth-ui";
+import type { ArxivHit, Paper } from "@/lib/types";
 
 const LOOKS_LIKE_ID =
   /^(?:arxiv:)?(?:\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[A-Za-z-]+)?\/\d{7}(?:v\d+)?)$/i;
@@ -22,31 +25,28 @@ function yearOf(value: string | null): string {
   return match ? match[0] : "";
 }
 
-export function HomeDesk() {
+export function HomeDesk({ authReason = null }: { authReason?: string | null }) {
   const router = useRouter();
+  const session = useSession();
+  const { hosted, signedOut } = deskFlags(session.storage, session.user);
   const [query, setQuery] = useState("");
   const [papers, setPapers] = useState<Paper[]>([]);
   const [hits, setHits] = useState<ArxivHit[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [hosted, setHosted] = useState(false);
-  const [signedOut, setSignedOut] = useState(false);
+  const [authNotice, setAuthNotice] = useState<string | null>(authReason);
   const dragDepth = useRef(0);
 
   useEffect(() => {
+    setAuthNotice(authReason);
+  }, [authReason]);
+
+  useEffect(() => {
+    if (signedOut) return;
     let cancelled = false;
-    fetch("/api/auth/session")
-      .then((response) => response.json())
-      .then(async (session: SessionView) => {
-        if (cancelled) return;
-        const gcp = session.storage === "gcp";
-        setHosted(gcp);
-        if (gcp && !session.user) {
-          setSignedOut(true);
-          return;
-        }
-        const body = await api<{ papers: Paper[] }>("/api/papers");
+    api<{ papers: Paper[] }>("/api/papers")
+      .then((body) => {
         if (!cancelled) setPapers(body.papers);
       })
       .catch(() => {
@@ -55,7 +55,12 @@ export function HomeDesk() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [signedOut]);
+
+  function dismissAuthNotice() {
+    setAuthNotice(null);
+    router.replace("/", { scroll: false });
+  }
 
   async function openIdentifier(identifier: string) {
     const text = identifier.trim();
@@ -136,28 +141,12 @@ export function HomeDesk() {
       }}
     >
       <TopBar />
-      <main className="mx-auto flex w-full max-w-3xl flex-col px-5 pb-24 pt-10 sm:px-8 sm:pt-16">
-        <p className="text-xs font-semibold uppercase tracking-[0.22em] text-pine">
-          {hosted ? "Hosted desk" : "Local desk"}
-        </p>
-        <h1 className="mt-3 max-w-xl font-display text-5xl leading-[1.05] tracking-tight text-ink sm:text-6xl">
-          Read the paper.
-          <span className="block text-pine">Keep the page.</span>
-        </h1>
-        <p className="mt-5 max-w-xl text-lg leading-relaxed text-muted">
-          Paste an arXiv link, search the archive, or drop a PDF. The assistant works from the
-          text and cites the page it used.
-        </p>
-
-        {signedOut ? (
-          <a
-            href="/api/auth/google/start?next=/"
-            className="mt-10 inline-flex rounded-full bg-ink px-5 py-2.5 text-sm text-sheet hover:bg-pine"
-          >
-            Sign in with Google
-          </a>
-        ) : null}
-
+      <HomeDeskChrome
+        hosted={hosted}
+        signedOut={signedOut}
+        authNotice={authNotice}
+        onDismissAuthNotice={dismissAuthNotice}
+      >
         <form
           hidden={signedOut}
           onSubmit={onSubmit}
@@ -269,7 +258,7 @@ export function HomeDesk() {
           )}
         </section>
         )}
-      </main>
+      </HomeDeskChrome>
     </div>
   );
 }

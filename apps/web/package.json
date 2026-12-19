@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test lib/*.test.ts",
+    "test": "tsx --tsconfig tsconfig.test.json --test lib/*.test.ts components/*.test.tsx",
     "copy-worker": "node scripts/copy-pdf-worker.mjs",
     "postinstall": "node scripts/copy-pdf-worker.mjs"
   },

@@ -1,29 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
-import type { SessionView } from "@/lib/types";
+import { useSession } from "@/components/SessionProvider";
 
 export function AccountMenu() {
   const pathname = usePathname();
-  const [session, setSession] = useState<SessionView | null>(null);
+  const session = useSession();
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/auth/session")
-      .then((response) => response.json())
-      .then((body: SessionView) => {
-        if (!cancelled) setSession(body);
-      })
-      .catch(() => {
-        if (!cancelled) setSession(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (!session || session.storage !== "gcp") return null;
+  if (session.storage !== "gcp") return null;
   if (!session.user) {
     const next = pathname && pathname.startsWith("/") ? pathname : "/";
     return (

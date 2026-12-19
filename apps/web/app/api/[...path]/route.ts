@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { apiBaseUrl, isGcp, readSession } from "@/lib/session";
+import { apiBaseUrl, internalAuthSecret, isGcp, readSession } from "@/lib/session";
 import { UpstreamAuthError, buildUpstreamHeaders, isHopHeader } from "@/lib/upstream";
 
 export const runtime = "nodejs";
@@ -23,7 +23,7 @@ async function proxy(
       incoming: request.headers,
       audience: origin(),
       session: storage === "gcp" ? await readSession() : null,
-      secret: process.env.INTERNAL_AUTH_SECRET || "",
+      secret: internalAuthSecret(),
     });
   } catch (error) {
     if (error instanceof UpstreamAuthError) {
