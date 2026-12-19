@@ -107,6 +107,12 @@ variable "managed_ai_spend_block_ratio" {
   default     = 0.90
 }
 
+variable "paid_ai_global_spend_cap_usd" {
+  description = "Optional global ceiling on credit-paid managed Vertex spend in USD. 0 disables the paid ceiling."
+  type        = number
+  default     = 0
+}
+
 variable "bdt_per_usd" {
   description = "BDT per USD used when a bKash or Nagad top-up is submitted."
   type        = number

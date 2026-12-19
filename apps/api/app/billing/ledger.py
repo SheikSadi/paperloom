@@ -19,8 +19,10 @@ from typing import Any
 from uuid import uuid4
 
 from app.adapters.base import AdapterNotReady
+from app.agent.llm import PRO_MODEL, resolve_gemini_model
 from app.billing.errors import BillingError, InsufficientCredits
 from app.billing.metering import MAX_GRANT_MICROUSD
+from app.billing.plans import PAID_PLANS
 from app.billing.spend_cap import (
     HOLD_TTL_SECONDS,
     ManagedSpendCapReached,
@@ -597,6 +599,8 @@ class FirestoreBillingLedger:
             "user_reserved_microusd": _spend_field(user, "managed_spend_reserved_microusd"),
             "global_spent_microusd": _spend_field(global_doc, "spent_microusd"),
             "global_reserved_microusd": _spend_field(global_doc, "reserved_microusd"),
+            "paid_global_spent_microusd": _spend_field(global_doc, "paid_spent_microusd"),
+            "paid_global_reserved_microusd": _spend_field(global_doc, "paid_reserved_microusd"),
             "credit_balance_microusd": _credit_balance(user),
         }
 
@@ -632,15 +636,22 @@ class FirestoreBillingLedger:
         *,
         cap_microusd: int,
         block_microusd: int,
+        model: str = "",
+        paid_cap_microusd: int = 0,
+        paid_block_microusd: int = 0,
     ) -> dict[str, Any]:
         uid = _safe_uid(uid)
         hold_id = _safe_key(hold_id, "spend hold id")
         amount = max(1, int(amount_microusd))
         cap = max(1, int(cap_microusd))
         block = max(1, int(block_microusd))
+        paid_cap = max(0, int(paid_cap_microusd))
+        paid_block = max(0, int(paid_block_microusd))
         user_path = f"users/{uid}"
         global_path = "platform/managed_spend"
         hold_path = f"platform/managed_spend/holds/{hold_id}"
+        day = self.clock().astimezone(timezone.utc).date().isoformat()
+        quota_path = f"users/{uid}/quotas/{day}"
 
         await self.reclaim_stale_managed_spend_holds()
 
@@ -648,59 +659,94 @@ class FirestoreBillingLedger:
             existing = await txn.get(hold_path)
             user = await txn.get(user_path) or {}
             global_doc = await txn.get(global_path) or {}
+            quota = await txn.get(quota_path) or {}
             user_spent = _spend_field(user, "managed_spend_microusd")
             user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
             global_spent = _spend_field(global_doc, "spent_microusd")
             global_reserved = _spend_field(global_doc, "reserved_microusd")
+            paid_spent = _spend_field(global_doc, "paid_spent_microusd")
+            paid_reserved = _spend_field(global_doc, "paid_reserved_microusd")
             if existing:
                 return {
                     "hold_id": hold_id,
                     "amount_microusd": _spend_field(existing, "amount_microusd"),
                     "status": str(existing.get("status") or "pending"),
+                    "funding_source": _hold_funding(existing),
                     "idempotent": True,
                 }
-            # Free-tier accounts stay under the $1.00 / $0.90 ceiling. A
-            # positive paid credit balance lifts that free cap so the turn
-            # can settle against purchased credits. Users with $0 credits
-            # remain blocked, including by the global safety cap.
-            paid_credits = _credit_balance(user) > 0
-            if not paid_credits and global_spent + global_reserved + amount > block:
-                raise ManagedSpendCapReached(
-                    cap_payload(
-                        _CapSettings(cap, block),
-                        scope="global",
-                        spent_microusd=global_spent,
-                        reserved_microusd=global_reserved,
+            funding = _funding_source(
+                user,
+                quota,
+                model=model,
+                daily_limit=self.daily_limit,
+                user_spent=user_spent,
+                user_reserved=user_reserved,
+                global_spent=global_spent,
+                global_reserved=global_reserved,
+                block=block,
+            )
+            if funding == "free":
+                if global_spent + global_reserved + amount > block:
+                    raise ManagedSpendCapReached(
+                        cap_payload(
+                            _CapSettings(cap, block),
+                            scope="global",
+                            spent_microusd=global_spent,
+                            reserved_microusd=global_reserved,
+                        )
                     )
-                )
-            if not paid_credits and user_spent + user_reserved + amount > block:
+                if user_spent + user_reserved + amount > block:
+                    raise ManagedSpendCapReached(
+                        cap_payload(
+                            _CapSettings(cap, block),
+                            scope="user",
+                            spent_microusd=user_spent,
+                            reserved_microusd=user_reserved,
+                        )
+                    )
+            elif paid_block > 0 and paid_spent + paid_reserved + amount > paid_block:
                 raise ManagedSpendCapReached(
                     cap_payload(
-                        _CapSettings(cap, block),
-                        scope="user",
-                        spent_microusd=user_spent,
-                        reserved_microusd=user_reserved,
+                        _CapSettings(paid_cap or paid_block, paid_block),
+                        scope="paid_global",
+                        spent_microusd=paid_spent,
+                        reserved_microusd=paid_reserved,
                     )
                 )
             now = _iso(self.clock)
-            txn.set(
-                user_path,
-                {
-                    "uid": uid,
-                    "managed_spend_microusd": user_spent,
-                    "managed_spend_reserved_microusd": user_reserved + amount,
-                },
-                merge=True,
-            )
-            txn.set(
-                global_path,
-                {
-                    "spent_microusd": global_spent,
-                    "reserved_microusd": global_reserved + amount,
-                    "updated_at": now,
-                },
-                merge=True,
-            )
+            if funding == "free":
+                txn.set(
+                    user_path,
+                    {
+                        "uid": uid,
+                        "managed_spend_microusd": user_spent,
+                        "managed_spend_reserved_microusd": user_reserved + amount,
+                    },
+                    merge=True,
+                )
+                txn.set(
+                    global_path,
+                    {
+                        "spent_microusd": global_spent,
+                        "reserved_microusd": global_reserved + amount,
+                        "paid_spent_microusd": paid_spent,
+                        "paid_reserved_microusd": paid_reserved,
+                        "updated_at": now,
+                    },
+                    merge=True,
+                )
+            else:
+                txn.set(
+                    global_path,
+                    {
+                        "spent_microusd": global_spent,
+                        "reserved_microusd": global_reserved,
+                        "paid_spent_microusd": paid_spent,
+                        "paid_reserved_microusd": paid_reserved + amount,
+                        "updated_at": now,
+                    },
+                    merge=True,
+                )
             txn.set(
                 hold_path,
                 {
@@ -709,6 +755,7 @@ class FirestoreBillingLedger:
                     "amount_microusd": amount,
                     "status": "pending",
                     "reason": reason,
+                    "funding_source": funding,
                     "created_at": now,
                 },
                 merge=False,
@@ -717,6 +764,7 @@ class FirestoreBillingLedger:
                 "hold_id": hold_id,
                 "amount_microusd": amount,
                 "status": "pending",
+                "funding_source": funding,
                 "idempotent": False,
             }
 
@@ -750,34 +798,54 @@ class FirestoreBillingLedger:
             if status in {"settled", "released"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
             reserved = _spend_field(hold, "amount_microusd")
-            user_spent = _spend_field(user, "managed_spend_microusd") + actual
-            global_spent = _spend_field(global_doc, "spent_microusd") + actual
-            # Expired holds already dropped reserved during reclaim. A late
-            # settlement still records the actual Vertex cost.
-            if status == "expired":
-                user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
-                global_reserved = _spend_field(global_doc, "reserved_microusd")
-            else:
-                user_reserved = max(0, _spend_field(user, "managed_spend_reserved_microusd") - reserved)
-                global_reserved = max(0, _spend_field(global_doc, "reserved_microusd") - reserved)
+            funding = _hold_funding(hold)
             now = _iso(self.clock)
-            txn.set(
-                user_path,
-                {
-                    "managed_spend_microusd": user_spent,
-                    "managed_spend_reserved_microusd": user_reserved,
-                },
-                merge=True,
-            )
-            txn.set(
-                global_path,
-                {
-                    "spent_microusd": global_spent,
-                    "reserved_microusd": global_reserved,
-                    "updated_at": now,
-                },
-                merge=True,
-            )
+            if funding == "credits":
+                paid_spent = _spend_field(global_doc, "paid_spent_microusd") + actual
+                paid_reserved = _spend_field(global_doc, "paid_reserved_microusd")
+                if status != "expired":
+                    paid_reserved = max(0, paid_reserved - reserved)
+                txn.set(
+                    global_path,
+                    {
+                        "spent_microusd": _spend_field(global_doc, "spent_microusd"),
+                        "reserved_microusd": _spend_field(global_doc, "reserved_microusd"),
+                        "paid_spent_microusd": paid_spent,
+                        "paid_reserved_microusd": paid_reserved,
+                        "updated_at": now,
+                    },
+                    merge=True,
+                )
+            else:
+                user_spent = _spend_field(user, "managed_spend_microusd") + actual
+                global_spent = _spend_field(global_doc, "spent_microusd") + actual
+                # Expired holds already dropped reserved during reclaim. A late
+                # settlement still records the actual Vertex cost.
+                if status == "expired":
+                    user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
+                    global_reserved = _spend_field(global_doc, "reserved_microusd")
+                else:
+                    user_reserved = max(0, _spend_field(user, "managed_spend_reserved_microusd") - reserved)
+                    global_reserved = max(0, _spend_field(global_doc, "reserved_microusd") - reserved)
+                txn.set(
+                    user_path,
+                    {
+                        "managed_spend_microusd": user_spent,
+                        "managed_spend_reserved_microusd": user_reserved,
+                    },
+                    merge=True,
+                )
+                txn.set(
+                    global_path,
+                    {
+                        "spent_microusd": global_spent,
+                        "reserved_microusd": global_reserved,
+                        "paid_spent_microusd": _spend_field(global_doc, "paid_spent_microusd"),
+                        "paid_reserved_microusd": _spend_field(global_doc, "paid_reserved_microusd"),
+                        "updated_at": now,
+                    },
+                    merge=True,
+                )
             txn.set(
                 hold_path,
                 {
@@ -816,24 +884,9 @@ class FirestoreBillingLedger:
             if status in {"settled", "released", "expired"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
             reserved = _spend_field(hold, "amount_microusd")
+            funding = _hold_funding(hold)
             now = _iso(self.clock)
-            txn.set(
-                user_path,
-                {
-                    "managed_spend_reserved_microusd": max(
-                        0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
-                    )
-                },
-                merge=True,
-            )
-            txn.set(
-                global_path,
-                {
-                    "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
-                    "updated_at": now,
-                },
-                merge=True,
-            )
+            _drop_hold_reservation(txn, user_path, global_path, user, global_doc, reserved, funding, now)
             txn.set(
                 hold_path,
                 {"status": "released", "released_at": now, "release_reason": reason},
@@ -865,24 +918,9 @@ class FirestoreBillingLedger:
             if status in {"settled", "released", "expired"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
             reserved = _spend_field(hold, "amount_microusd")
+            funding = _hold_funding(hold)
             now = _iso(self.clock)
-            txn.set(
-                user_path,
-                {
-                    "managed_spend_reserved_microusd": max(
-                        0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
-                    )
-                },
-                merge=True,
-            )
-            txn.set(
-                global_path,
-                {
-                    "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
-                    "updated_at": now,
-                },
-                merge=True,
-            )
+            _drop_hold_reservation(txn, user_path, global_path, user, global_doc, reserved, funding, now)
             txn.set(
                 hold_path,
                 {"status": "expired", "expired_at": now, "release_reason": "stale_hold"},
@@ -982,6 +1020,78 @@ def _credit_balance(doc: dict[str, Any]) -> int:
     if type(value) is not int or value < 0:
         raise ManagedSpendUnavailable()
     return value
+
+
+def _hold_funding(hold: dict[str, Any]) -> str:
+    """Legacy holds without the field were free-tier reservations."""
+
+    value = str(hold.get("funding_source") or "free").strip().lower()
+    return "credits" if value == "credits" else "free"
+
+
+def _funding_source(
+    user: dict[str, Any],
+    quota: dict[str, Any],
+    *,
+    model: str,
+    daily_limit: int,
+    user_spent: int,
+    user_reserved: int,
+    global_spent: int,
+    global_reserved: int,
+    block: int,
+) -> str:
+    """Credit-paid when this turn will debit purchased credits."""
+
+    plan = str(user.get("plan") or "free").strip().lower()
+    balance = _credit_balance(user)
+    if plan in PAID_PLANS:
+        return "credits"
+    over_free_cap = (user_spent + user_reserved) >= block or (global_spent + global_reserved) >= block
+    resolved = resolve_gemini_model(model) if model else ""
+    quota_exhausted = int(quota.get("turns") or 0) >= max(0, int(daily_limit))
+    if balance > 0 and (over_free_cap or quota_exhausted or resolved == PRO_MODEL):
+        return "credits"
+    return "free"
+
+
+def _drop_hold_reservation(
+    txn: Any,
+    user_path: str,
+    global_path: str,
+    user: dict[str, Any],
+    global_doc: dict[str, Any],
+    reserved: int,
+    funding: str,
+    now: str,
+) -> None:
+    if funding == "credits":
+        txn.set(
+            global_path,
+            {
+                "paid_reserved_microusd": max(0, _spend_field(global_doc, "paid_reserved_microusd") - reserved),
+                "updated_at": now,
+            },
+            merge=True,
+        )
+        return
+    txn.set(
+        user_path,
+        {
+            "managed_spend_reserved_microusd": max(
+                0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
+            )
+        },
+        merge=True,
+    )
+    txn.set(
+        global_path,
+        {
+            "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
+            "updated_at": now,
+        },
+        merge=True,
+    )
 
 
 def _hold_is_stale(created_at: object, now: datetime, ttl_seconds: int) -> bool:

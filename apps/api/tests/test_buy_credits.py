@@ -64,12 +64,17 @@ async def test_paid_credits_bypass_the_user_free_cap() -> None:
         "managed_turn",
         cap_microusd=1_000_000,
         block_microusd=900_000,
+        model="gemini-3.8-flash",
     )
     assert reserved["status"] == "pending"
+    assert reserved["funding_source"] == "credits"
     require_document_path("platform/managed_spend/holds/s_paidbypass000001")
     require_collection_path("platform/managed_spend/holds")
     settled = await ledger.reconcile_managed_spend("user-a", "s_paidbypass000001", 12_000)
     assert settled["status"] == "settled"
+    assert int(backend.docs["users/user-a"]["managed_spend_microusd"]) == 900_000
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 900_000
+    assert int(backend.docs["platform/managed_spend"]["paid_spent_microusd"]) == 12_000
     released_hold = await ledger.reserve_managed_spend(
         "user-a",
         20_000,
@@ -162,6 +167,9 @@ async def test_zero_credit_chat_returns_402_while_paid_chat_continues(
             assert paid.status_code == 200
             assert calls["vertex"] == 1
             assert backend.docs["users/user-b"]["credit_balance_microusd"] < 5_000_000
+            assert int(backend.docs["users/user-b"].get("managed_spend_microusd") or 0) == 900_000
+            assert int(backend.docs["platform/managed_spend"].get("spent_microusd") or 0) == 200_000
+            assert int(backend.docs["platform/managed_spend"].get("paid_spent_microusd") or 0) > 0
 
 
 @pytest.mark.asyncio
@@ -313,6 +321,176 @@ async def test_bd_topup_accepts_pack_id_and_rejects_bad_trx(tmp_path, monkeypatc
             assert body["provider"] == "nagad"
             require_document_path(f"users/user-a/topup_requests/{body['id']}")
             require_document_path("topup_trx/nagad_NAGAD1234")
+
+
+@pytest.mark.asyncio
+async def test_paid_turns_do_not_increment_free_global_spend_or_lock_free_users(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    settings = _settings(tmp_path)
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=_Vault("gemini-3.8-flash"),
+        billing=ledger,
+        billing_enabled=True,
+    )
+    calls = {"vertex": 0}
+    _install_gemini(monkeypatch, calls)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user("user-paid"):
+        paid_paper = await _seed_paper(store, "p_aaaaaaaaaaaaaaa8")
+    with as_user("user-free"):
+        free_paper = await _seed_paper(store, "p_bbbbbbbbbbbbbbb8")
+    backend.docs["users/user-paid"]["plan"] = "managed"
+    backend.docs["users/user-paid"]["credit_balance_microusd"] = 5_000_000
+    backend.docs["users/user-paid"]["managed_spend_microusd"] = 0
+    backend.docs["users/user-free"]["credit_balance_microusd"] = 0
+    backend.docs["users/user-free"]["managed_spend_microusd"] = 0
+    backend.docs["platform/managed_spend"] = {
+        "spent_microusd": 700_000,
+        "reserved_microusd": 0,
+        "paid_spent_microusd": 0,
+        "paid_reserved_microusd": 0,
+    }
+
+    app = create_app(settings)
+    paid_headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-paid", "paid@example.com")}
+    free_headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-free", "free@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            paid = await client.post(
+                "/api/agent/chat",
+                headers=paid_headers,
+                json={"paper_id": paid_paper.id, "message": "Paid turn"},
+            )
+            assert paid.status_code == 200
+            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 700_000
+            assert int(backend.docs["platform/managed_spend"].get("paid_spent_microusd") or 0) > 0
+            assert int(backend.docs["users/user-paid"].get("managed_spend_microusd") or 0) == 0
+
+            free = await client.post(
+                "/api/agent/chat",
+                headers=free_headers,
+                json={"paper_id": free_paper.id, "message": "Free turn"},
+            )
+            assert free.status_code == 200
+            assert calls["vertex"] == 2
+            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) > 700_000
+            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) < 900_000
+
+
+@pytest.mark.asyncio
+async def test_paid_turns_do_not_increment_user_free_managed_spend() -> None:
+    backend = MemoryFirestore()
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    backend.docs["users/user-a"] = {
+        "uid": "user-a",
+        "plan": "managed",
+        "managed_spend_microusd": 120_000,
+        "managed_spend_reserved_microusd": 0,
+        "credit_balance_microusd": 5_000_000,
+    }
+    backend.docs["platform/managed_spend"] = {
+        "spent_microusd": 50_000,
+        "reserved_microusd": 0,
+        "paid_spent_microusd": 0,
+        "paid_reserved_microusd": 0,
+    }
+    reserved = await ledger.reserve_managed_spend(
+        "user-a",
+        40_000,
+        "s_paiduser00000001",
+        "managed_turn",
+        cap_microusd=1_000_000,
+        block_microusd=900_000,
+        model="gemini-3.8-flash",
+    )
+    assert reserved["funding_source"] == "credits"
+    assert int(backend.docs["users/user-a"]["managed_spend_reserved_microusd"]) == 0
+    assert int(backend.docs["platform/managed_spend"]["reserved_microusd"]) == 0
+    assert int(backend.docs["platform/managed_spend"]["paid_reserved_microusd"]) == 40_000
+    await ledger.reconcile_managed_spend("user-a", "s_paiduser00000001", 9_000)
+    assert int(backend.docs["users/user-a"]["managed_spend_microusd"]) == 120_000
+    assert int(backend.docs["users/user-a"]["managed_spend_reserved_microusd"]) == 0
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 50_000
+    assert int(backend.docs["platform/managed_spend"]["paid_spent_microusd"]) == 9_000
+    assert int(backend.docs["platform/managed_spend"]["paid_reserved_microusd"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_stale_paid_and_free_holds_restore_only_matching_counters() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    backend = MemoryFirestore()
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=20)).replace(microsecond=0).isoformat()
+    backend.docs["users/user-free"] = {
+        "uid": "user-free",
+        "managed_spend_microusd": 10_000,
+        "managed_spend_reserved_microusd": 30_000,
+        "credit_balance_microusd": 0,
+    }
+    backend.docs["users/user-paid"] = {
+        "uid": "user-paid",
+        "plan": "managed",
+        "managed_spend_microusd": 10_000,
+        "managed_spend_reserved_microusd": 0,
+        "credit_balance_microusd": 5_000_000,
+    }
+    backend.docs["platform/managed_spend"] = {
+        "spent_microusd": 10_000,
+        "reserved_microusd": 30_000,
+        "paid_spent_microusd": 4_000,
+        "paid_reserved_microusd": 25_000,
+    }
+    backend.docs["platform/managed_spend/holds/s_freestale0000001"] = {
+        "id": "s_freestale0000001",
+        "uid": "user-free",
+        "amount_microusd": 30_000,
+        "status": "pending",
+        "funding_source": "free",
+        "created_at": stale,
+    }
+    backend.docs["platform/managed_spend/holds/s_paidstale0000001"] = {
+        "id": "s_paidstale0000001",
+        "uid": "user-paid",
+        "amount_microusd": 25_000,
+        "status": "pending",
+        "funding_source": "credits",
+        "created_at": stale,
+    }
+
+    reclaimed = await ledger.reclaim_stale_managed_spend_holds()
+    assert reclaimed == 2
+    assert backend.docs["platform/managed_spend/holds/s_freestale0000001"]["status"] == "expired"
+    assert backend.docs["platform/managed_spend/holds/s_paidstale0000001"]["status"] == "expired"
+    assert int(backend.docs["users/user-free"]["managed_spend_reserved_microusd"]) == 0
+    assert int(backend.docs["users/user-paid"]["managed_spend_reserved_microusd"]) == 0
+    assert int(backend.docs["users/user-paid"]["managed_spend_microusd"]) == 10_000
+    assert int(backend.docs["platform/managed_spend"]["reserved_microusd"]) == 0
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 10_000
+    assert int(backend.docs["platform/managed_spend"]["paid_reserved_microusd"]) == 0
+    assert int(backend.docs["platform/managed_spend"]["paid_spent_microusd"]) == 4_000
+
+    late_paid = await ledger.reconcile_managed_spend("user-paid", "s_paidstale0000001", 7_000)
+    assert late_paid["status"] == "settled"
+    assert int(backend.docs["platform/managed_spend"]["paid_spent_microusd"]) == 11_000
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 10_000
+    assert int(backend.docs["users/user-paid"]["managed_spend_microusd"]) == 10_000
+    late_free = await ledger.reconcile_managed_spend("user-free", "s_freestale0000001", 8_000)
+    assert late_free["status"] == "settled"
+    assert int(backend.docs["users/user-free"]["managed_spend_microusd"]) == 18_000
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 18_000
+    assert int(backend.docs["platform/managed_spend"]["paid_spent_microusd"]) == 11_000
 
 
 @pytest.mark.asyncio

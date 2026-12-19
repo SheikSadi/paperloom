@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BuyCreditsModal } from "./BuyCreditsModal";
+import { BuyCreditsModal, isHttpsCheckoutUrl } from "./BuyCreditsModal";
 
 test("closed buy-credits modal renders nothing", () => {
   const html = renderToStaticMarkup(<BuyCreditsModal open={false} onClose={() => undefined} />);
@@ -17,4 +17,11 @@ test("open buy-credits modal exposes a dialog and payment rails", () => {
   assert.match(html, /Bangladesh \(bKash \/ Nagad\)/);
   assert.match(html, /Paid credit balance/);
   assert.match(html, /Free managed spend/);
+});
+
+test("checkout redirects accept only https Polar URLs", () => {
+  assert.equal(isHttpsCheckoutUrl("https://buy.polar.sh/checkout/abc"), true);
+  assert.equal(isHttpsCheckoutUrl("http://buy.polar.sh/checkout/abc"), false);
+  assert.equal(isHttpsCheckoutUrl("javascript:alert(1)"), false);
+  assert.equal(isHttpsCheckoutUrl("not a url"), false);
 });

@@ -114,6 +114,10 @@ resource "google_cloud_run_v2_service" "api" {
         value = tostring(var.managed_ai_spend_block_ratio)
       }
       env {
+        name  = "PAID_AI_GLOBAL_SPEND_CAP_USD"
+        value = tostring(var.paid_ai_global_spend_cap_usd)
+      }
+      env {
         name  = "BDT_PER_USD"
         value = tostring(var.bdt_per_usd)
       }

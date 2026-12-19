@@ -37,6 +37,7 @@ admin_emails                  = ""
 managed_margin_pct            = 25
 managed_ai_spend_cap_usd      = 1.00
 managed_ai_spend_block_ratio  = 0.90
+paid_ai_global_spend_cap_usd  = 0
 bdt_per_usd                   = 120
 # Merchant numbers shown in Buy more credits. Leave empty until the wallets are live.
 bkash_merchant_number         = ""

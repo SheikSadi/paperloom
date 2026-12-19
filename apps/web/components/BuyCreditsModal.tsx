@@ -100,6 +100,9 @@ export function BuyCreditsModal({
         method: "POST",
         body: JSON.stringify({ pack_id: selected.id }),
       });
+      if (!isHttpsCheckoutUrl(result.url)) {
+        throw new Error("Checkout did not return a secure Polar URL.");
+      }
       window.location.assign(result.url);
     } catch (err) {
       setError(checkoutMessage(err, options));
@@ -373,6 +376,14 @@ function TopupStatus({ rows }: { rows: BillingTopup[] }) {
       ))}
     </ul>
   );
+}
+
+export function isHttpsCheckoutUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function checkoutMessage(err: unknown, options: BillingOptions | null): string {

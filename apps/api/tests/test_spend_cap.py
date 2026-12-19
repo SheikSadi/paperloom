@@ -831,5 +831,7 @@ async def test_sequential_hydrogen_turns_stop_at_or_under_ninety_cents(
     assert statuses == [200] * 8
     assert 402 not in statuses
     assert calls["vertex"] == 8
-    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) > 900_000
+    assert int(backend.docs["platform/managed_spend"].get("spent_microusd") or 0) == 0
+    assert int(backend.docs["platform/managed_spend"].get("paid_spent_microusd") or 0) > 900_000
+    assert int(backend.docs["users/user-a"].get("managed_spend_microusd") or 0) == 0
     assert int(backend.docs["users/user-a"]["credit_balance_microusd"]) < 50_000_000

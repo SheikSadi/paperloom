@@ -4,9 +4,10 @@ The hosted desk records every managed Gemini turn against a per-user counter
 and a global counter in Firestore. Once either counter reaches
 ``MANAGED_AI_SPEND_BLOCK_RATIO`` of ``MANAGED_AI_SPEND_CAP_USD`` (defaults
 $0.90 of $1.00), further managed requests on a $0 paid-credit account are
-refused. A positive paid credit balance lifts that free-tier ceiling so the
-turn settles against purchased credits. Bring-your-own keys and
-``STORAGE=local`` never consult this ceiling.
+refused. Credit-paid turns settle against purchased credits and a separate
+paid global counter, so they neither consume nor lock the free-tier ceiling.
+An optional ``PAID_AI_GLOBAL_SPEND_CAP_USD`` can bound paid Vertex spend.
+Bring-your-own keys and ``STORAGE=local`` never consult this ceiling.
 
 A missing or unreadable Firestore document fails closed: managed Gemini is
 not called.
@@ -78,6 +79,24 @@ def block_ratio(settings: object) -> float:
 
 def block_microusd(settings: object) -> int:
     return max(1, int(cap_microusd(settings) * block_ratio(settings)))
+
+
+def paid_cap_microusd(settings: object) -> int:
+    raw = getattr(settings, "paid_ai_global_spend_cap_usd", 0) or 0
+    try:
+        amount = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if amount <= 0:
+        return 0
+    return usd_to_microusd(amount)
+
+
+def paid_block_microusd(settings: object) -> int:
+    cap = paid_cap_microusd(settings)
+    if cap <= 0:
+        return 0
+    return max(1, int(cap * block_ratio(settings)))
 
 
 def cap_payload(
@@ -287,6 +306,9 @@ async def open_managed_spend_hold(
             kind,
             cap_microusd=cap_microusd(settings),
             block_microusd=block_microusd(settings),
+            model=model,
+            paid_cap_microusd=paid_cap_microusd(settings),
+            paid_block_microusd=paid_block_microusd(settings),
         )
     except ManagedSpendCapReached as exc:
         raise_cap(exc.payload)
