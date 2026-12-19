@@ -5,6 +5,11 @@
 #
 # Infrastructure (buckets, Cloud Run, IAM, DNS) is Terraform.
 # This script only builds images and invokes terraform.
+#
+# Optional allowlists are comma-separated strings, not JSON arrays:
+#   export TF_VAR_allowed_gemini_emails="biis.saadi@gmail.com"
+#   export TF_VAR_admin_emails="biis.saadi@gmail.com"
+# Multiple emails: "a@example.com,b@example.com"
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

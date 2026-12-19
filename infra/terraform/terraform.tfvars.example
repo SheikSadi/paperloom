@@ -28,6 +28,10 @@ google_oauth_client_id = "replace-me"
 
 free_daily_managed_turns      = 20
 allowlist_daily_managed_turns = 200
+# Comma-separated strings, not JSON arrays. Same values work as:
+#   TF_VAR_allowed_gemini_emails="biis.saadi@gmail.com"
+#   TF_VAR_admin_emails="biis.saadi@gmail.com"
+# Multiple emails: "a@example.com,b@example.com"
 allowed_gemini_emails         = ""
 admin_emails                  = ""
 managed_margin_pct            = 25

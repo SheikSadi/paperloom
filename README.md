@@ -109,6 +109,9 @@ What the script does:
 ```bash
 export TF_VAR_cloudflare_api_token="..."   # DNS edit on ai4pbd.com; not committed
 export TF_VAR_cloudflare_zone_id="..."
+# Comma-separated strings, not JSON arrays.
+export TF_VAR_allowed_gemini_emails="biis.saadi@gmail.com"
+export TF_VAR_admin_emails="biis.saadi@gmail.com"
 ./scripts/deploy-gcp.sh
 ```
 
