@@ -4,16 +4,48 @@ import logging
 import re
 
 _SECRET = re.compile(
-    r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+(?!%)\S+|xai-[A-Za-z0-9_\-]{6,})",
+    r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+(?!%)\S+|xai-[A-Za-z0-9_\-]{6,}|AIza[0-9A-Za-z_\-]{20,})",
     re.IGNORECASE,
+)
+_QUERY_KEY = re.compile(r"(?i)([?&]key=)([^&\s\"']+)")
+_LABELED_KEY = re.compile(
+    r"""(?ix)
+    (
+        ["']?
+        (?:x-goog-api-key|api[_-]?key)
+        ["']?
+        \s*[:=]\s*
+    )
+    (["']?)
+    ([^\s"',}&]+)
+    (["']?)
+    """
 )
 _LOGGER_NAMES = ("", "uvicorn", "uvicorn.error", "uvicorn.access", "httpx", "httpx2", "openai")
 _factory_installed = False
 
 
+def _redact_labeled(match: re.Match[str]) -> str:
+    prefix, open_quote, _value, close_quote = match.groups()
+    quote = open_quote or close_quote
+    if open_quote and close_quote and open_quote != close_quote:
+        quote_open, quote_close = open_quote, close_quote
+    elif quote:
+        quote_open = quote_close = quote
+    else:
+        quote_open = quote_close = ""
+    return f"{prefix}{quote_open}[redacted]{quote_close}"
+
+
+def scrub_text(value: str) -> str:
+    redacted = _LABELED_KEY.sub(_redact_labeled, value)
+    redacted = _QUERY_KEY.sub(r"\1[redacted]", redacted)
+    return _SECRET.sub("[redacted]", redacted)
+
+
 def scrub(value: object) -> object:
     if isinstance(value, str):
-        return _SECRET.sub("[redacted]", value)
+        return scrub_text(value)
     return value
 
 
@@ -34,14 +66,14 @@ def _scrub_traceback(record: logging.LogRecord) -> None:
         except Exception:
             return
     if isinstance(record.exc_text, str):
-        record.exc_text = _SECRET.sub("[redacted]", record.exc_text)
+        record.exc_text = scrub_text(record.exc_text)
     stack = getattr(record, "stack_info", None)
     if isinstance(stack, str):
-        record.stack_info = _SECRET.sub("[redacted]", stack)
+        record.stack_info = scrub_text(stack)
 
 
 class RedactFilter(logging.Filter):
-    """Drop bearer tokens and OpenAI-style keys from log records."""
+    """Drop bearer tokens, provider keys, and Google API credentials from log records."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         # LogRecord.args is () when the caller did not pass format arguments,
@@ -51,7 +83,7 @@ class RedactFilter(logging.Filter):
         elif isinstance(record.args, tuple):
             record.args = tuple(scrub(item) for item in record.args)
         if isinstance(record.msg, str):
-            record.msg = _SECRET.sub("[redacted]", record.msg)
+            record.msg = scrub_text(record.msg)
         _scrub_traceback(record)
         return True
 

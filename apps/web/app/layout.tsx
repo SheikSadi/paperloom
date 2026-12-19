@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Fraunces, Outfit } from "next/font/google";
 import { SessionProvider } from "@/components/SessionProvider";
 import { isGcp, readSession } from "@/lib/session";
+import "katex/dist/katex.min.css";
 import "./globals.css";
 
 const sans = Outfit({
