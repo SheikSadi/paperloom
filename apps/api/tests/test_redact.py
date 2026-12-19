@@ -61,9 +61,8 @@ def test_goog_and_api_key_header_values_are_redacted() -> None:
 
 
 def test_bare_hash_and_access_token_secrets_are_redacted() -> None:
-    assert "plain-secret-value" not in scrub_text("key=plain-secret-value")
-    assert scrub_text("key=plain-secret-value") == "key=[redacted]"
     assert scrub_text("callback#key=plain-secret-value") == "callback#key=[redacted]"
+    assert scrub_text("https://example.test/?key=plain-secret-value") == "https://example.test/?key=[redacted]"
     assert "tok_live_secret" not in scrub_text("access_token=tok_live_secret")
     assert scrub_text("access_token=tok_live_secret") == "access_token=[redacted]"
     quoted = 'api_key="my secret value"'
@@ -82,3 +81,6 @@ def test_redaction_leaves_ordinary_text_alone() -> None:
     assert scrub_text("monkey=banana") == "monkey=banana"
     assert scrub_text("api_key field is required") == "api_key field is required"
     assert scrub_text("the access token expired") == "the access token expired"
+    assert scrub_text("foreign key=user_id") == "foreign key=user_id"
+    assert scrub_text("if key==SECRET") == "if key==SECRET"
+    assert scrub_text("key=plain-secret-value") == "key=plain-secret-value"

@@ -33,3 +33,25 @@ test("leaves currency and TeX delimiters inside tilde and indented code", () => 
   const indented = "Example:\n\n    Costs $5 and $10\n    \\[c+d\\]";
   assert.equal(prepareAssistantMarkdown(indented), indented);
 });
+
+test("keeps digit-leading closed math and still escapes currency", () => {
+  assert.equal(prepareAssistantMarkdown("$2 + 3$"), "$2 + 3$");
+  assert.equal(prepareAssistantMarkdown("$4/2$"), "$4/2$");
+  assert.equal(prepareAssistantMarkdown("$100$ and $3.14$"), "$100$ and $3.14$");
+  assert.equal(prepareAssistantMarkdown("Costs $5 and $10 per paper."), "Costs \\$5 and \\$10 per paper.");
+  assert.equal(prepareAssistantMarkdown("$0.75/$3.75"), "\\$0.75/\\$3.75");
+  assert.equal(prepareAssistantMarkdown("Input $3, output $15."), "Input \\$3, output \\$15.");
+});
+
+test("rewrites math and currency inside nested lists and list continuations", () => {
+  const nested = "- item one\n    - subitem \\(a+b\\) and $5 and $10";
+  const nestedPrepared = prepareAssistantMarkdown(nested);
+  assert.match(nestedPrepared, /\$a\+b\$/);
+  assert.match(nestedPrepared, /\\\$5 and \\\$10/);
+  assert.equal(nestedPrepared.includes("\\(a+b\\)"), false);
+
+  const continuation = "- item one\n    \\(a+b\\) costs $5 and $10";
+  const continued = prepareAssistantMarkdown(continuation);
+  assert.match(continued, /\$a\+b\$/);
+  assert.match(continued, /\\\$5 and \\\$10/);
+});

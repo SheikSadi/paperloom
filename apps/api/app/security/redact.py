@@ -9,10 +9,11 @@ _SECRET = re.compile(
 )
 _QUERY_KEY = re.compile(
     r"""(?ix)
-    (?<![A-Za-z0-9_])
     (
-        (?:[?&#]|\b)
-        (?:key|access_token)
+        (?:
+            [?&#]key
+          | (?<![A-Za-z0-9_])access_token
+        )
         =
     )
     (?:

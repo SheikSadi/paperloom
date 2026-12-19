@@ -1,8 +1,18 @@
 const FENCE_OPEN = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const INDENTED = /^(?: {4}|\t)/;
+const LIST_ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])\s+/;
 
 function looksLikeMath(body: string): boolean {
   return /\\[a-zA-Z]+|[\^_=<>]|\\/.test(body) || /[α-ωΑ-Ω]/.test(body);
+}
+
+function looksLikeClosedMath(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) return false;
+  if (looksLikeMath(trimmed)) return true;
+  if (/[A-Za-z]{2,}/.test(trimmed)) return false;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) return true;
+  return /^\d+(?:\.\d+)?(?:\s*[+\-*/]\s*\d+(?:\.\d+)?)+$/.test(trimmed);
 }
 
 function findClosingDollar(text: string, from: number): number {
@@ -32,7 +42,7 @@ function escapeCurrencyDollars(chunk: string): string {
     }
     if (char === "$" && chunk[i - 1] !== "\\" && /\d/.test(chunk[i + 1] ?? "")) {
       const close = findClosingDollar(chunk, i + 1);
-      if (close !== -1 && looksLikeMath(chunk.slice(i + 1, close))) {
+      if (close !== -1 && looksLikeClosedMath(chunk.slice(i + 1, close))) {
         out += chunk.slice(i, close + 1);
         i = close + 1;
         continue;
@@ -62,10 +72,18 @@ function fenceClose(line: string, marker: string): boolean {
   return trimmed.length >= marker.length && [...trimmed].every((char) => char === marker[0]);
 }
 
+function rewriteProse(chunk: string): string {
+  return chunk
+    .split(/(`[^`\n]*`)/g)
+    .map((part, index) => (index % 2 === 1 ? part : rewriteMath(part)))
+    .join("");
+}
+
 export function prepareAssistantMarkdown(text: string): string {
   const lines = text.split("\n");
   const out: string[] = [];
   let index = 0;
+  let listOpen = false;
   while (index < lines.length) {
     const line = lines[index] ?? "";
     const fence = FENCE_OPEN.exec(line);
@@ -80,34 +98,34 @@ export function prepareAssistantMarkdown(text: string): string {
         if (fenceClose(next, marker)) break;
       }
       out.push(block.join("\n"));
+      listOpen = false;
       continue;
     }
-    if (INDENTED.test(line)) {
+    if (line.trim() === "") {
+      out.push(line);
+      index += 1;
+      continue;
+    }
+    if (LIST_ITEM.test(line)) {
+      out.push(rewriteProse(line));
+      listOpen = true;
+      index += 1;
+      continue;
+    }
+    if (INDENTED.test(line) && !listOpen) {
       const block = [line];
       index += 1;
-      while (index < lines.length && (INDENTED.test(lines[index] ?? "") || (lines[index] ?? "") === "")) {
-        if ((lines[index] ?? "") === "" && !INDENTED.test(lines[index + 1] ?? "")) break;
+      while (index < lines.length && (INDENTED.test(lines[index] ?? "") || (lines[index] ?? "").trim() === "")) {
+        if ((lines[index] ?? "").trim() === "" && !INDENTED.test(lines[index + 1] ?? "")) break;
         block.push(lines[index] ?? "");
         index += 1;
       }
       out.push(block.join("\n"));
       continue;
     }
-    const prose: string[] = [];
-    while (index < lines.length) {
-      const current = lines[index] ?? "";
-      if (FENCE_OPEN.test(current) || INDENTED.test(current)) break;
-      prose.push(current);
-      index += 1;
-    }
-    out.push(rewriteProse(prose.join("\n")));
+    if (!INDENTED.test(line)) listOpen = false;
+    out.push(rewriteProse(line));
+    index += 1;
   }
   return out.join("\n");
-}
-
-function rewriteProse(chunk: string): string {
-  return chunk
-    .split(/(`[^`\n]*`)/g)
-    .map((part, index) => (index % 2 === 1 ? part : rewriteMath(part)))
-    .join("");
 }

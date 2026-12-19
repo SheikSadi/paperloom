@@ -76,10 +76,28 @@ test("renders currency as prose and keeps single-dollar math", () => {
   assert.match(htmlFor("$0.75/$3.75"), /\$0\.75\/\$3\.75/);
   assert.match(htmlFor("Input $3, output $15."), /Input \$3, output \$15/);
 
-  for (const text of ["$M \\geq 2$", "$2^n$", "$\\rho = 1$", "\\(a+b\\)", "$$e=f$$"]) {
+  for (const text of [
+    "$M \\geq 2$",
+    "$2^n$",
+    "$\\rho = 1$",
+    "\\(a+b\\)",
+    "$$e=f$$",
+    "$2 + 3$",
+    "$4/2$",
+    "$100$ and $3.14$",
+    "$0 \\leq x \\leq 1$",
+  ]) {
     const html = htmlFor(text);
     assert.match(html, /class="katex"/);
+    assert.equal(html.includes("katex-error"), false);
   }
+});
+
+test("renders math and currency inside nested lists", () => {
+  const html = htmlFor("- item one\n    - subitem \\(a+b\\) costs $5 and $10");
+  assert.match(html, /class="katex"/);
+  assert.match(html, /\$5 and \$10/);
+  assert.equal(html.includes("\\(a+b\\)"), false);
 });
 
 test("does not render remote markdown images", () => {
