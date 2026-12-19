@@ -41,9 +41,9 @@ def _chunk(*, content=None, tool_calls=None):
     return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)])
 
 
-def _tool(index: int, call_id: str, name: str, arguments: str):
+def _tool(index: int, call_id: str, name: str, arguments: str, thought_signature=None):
     function = SimpleNamespace(name=name, arguments=arguments)
-    return SimpleNamespace(index=index, id=call_id, function=function)
+    return SimpleNamespace(index=index, id=call_id, function=function, thought_signature=thought_signature)
 
 
 @pytest.fixture
@@ -133,6 +133,47 @@ async def test_react_loop_runs_search_and_cites_the_page(paper_store) -> None:
     assert citations["pages"] == [1]
     assert client.chat.completions.calls[0]["stream"] is True
     assert client.chat.completions.calls[0]["model"] == "gpt-4o-mini"
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_strips_thought_signature(paper_store) -> None:
+    store, paper = paper_store
+    rounds = [
+        [
+            _chunk(
+                tool_calls=[
+                    _tool(
+                        0,
+                        "call_search",
+                        "search_paper",
+                        '{"query":"attention","top_k":3}',
+                        thought_signature=b"should-not-be-sent",
+                    )
+                ]
+            )
+        ],
+        [_chunk(content="Self-attention replaces recurrence [p. 1].")],
+    ]
+    client = _Client(rounds)
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    assert any(name == "tool_result" for name, _data in events)
+    follow_up = client.chat.completions.calls[1]["messages"]
+    assistant = next(item for item in follow_up if item.get("role") == "assistant" and item.get("tool_calls"))
+    assert "thought_parts" not in assistant
+    assert all("thought_signature" not in call for call in assistant["tool_calls"])
 
 
 @pytest.mark.asyncio

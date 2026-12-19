@@ -1,5 +1,7 @@
 """Managed Gemini: model selection and exact token usage."""
 
+import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +12,9 @@ from app.agent.llm import (
     ManagedGeminiClient,
     ManagedGeminiProvider,
     TokenUsage,
+    ToolCall,
+    _calls_of,
+    _to_gemini_contents,
     managed_gemini_client,
     resolve_gemini_model,
     smoke_managed_gemini,
@@ -18,6 +23,7 @@ from app.agent.llm import (
 from app.agent.react import iter_react_events
 from app.config import Settings
 from app.models import ChunkRecord, PageRecord, PaperRecord
+from app.security.redact import install_redaction
 
 
 def test_only_flash_and_pro_are_selectable() -> None:
@@ -187,3 +193,302 @@ async def test_smoke_reports_usage_without_the_reply(monkeypatch: pytest.MonkeyP
     assert "3 in / 1 out" in result.detail
     assert "sk-" not in result.detail
     assert closed["value"] is True
+
+
+def _usage(prompt: int = 3, output: int = 2) -> SimpleNamespace:
+    return SimpleNamespace(prompt_token_count=prompt, candidates_token_count=output)
+
+
+def _function_part(name: str, args: dict, signature: bytes | None = None, call_id: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        function_call=SimpleNamespace(name=name, args=args, id=call_id),
+        functionCall=None,
+        thought=False,
+        text=None,
+        thought_signature=signature,
+    )
+
+
+def _thought_part(text: str, signature: bytes | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        thought=True,
+        text=text,
+        thought_signature=signature,
+        function_call=None,
+        functionCall=None,
+    )
+
+
+def _gemini_response(*, text: str = "", parts: list | None = None, function_calls: list | None = None) -> SimpleNamespace:
+    candidates = []
+    if parts is not None:
+        candidates = [SimpleNamespace(content=SimpleNamespace(parts=parts))]
+    return SimpleNamespace(
+        text=text,
+        function_calls=function_calls or [],
+        candidates=candidates,
+        usage_metadata=_usage(),
+    )
+
+
+async def _paper_store(tmp_path):
+    database = LocalDatabase(tmp_path / "paperloom.db")
+    await database.connect()
+    store = LocalStore(database)
+    paper = PaperRecord(
+        id="p_geminisigpaper001",
+        source="upload",
+        title="Attention",
+        authors=["Vaswani"],
+        abstract="Transformers.",
+        arxiv_id=None,
+        published=None,
+        page_count=1,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    await store.save_ingested_paper(
+        paper,
+        [PageRecord(paper.id, 1, "Self-attention replaces recurrence.", "# Attention")],
+        [ChunkRecord("c_geminisigchunk01", paper.id, 1, 0, "Self-attention replaces recurrence.")],
+    )
+    return database, store, paper
+
+
+def _model_parts(contents: list[dict]) -> list[dict]:
+    parts: list[dict] = []
+    for item in contents:
+        if item.get("role") == "model":
+            parts.extend(item.get("parts") or [])
+    return parts
+
+
+def test_calls_of_captures_thought_signature_on_tool_call() -> None:
+    signature = b"sig-read-pages"
+    response = _gemini_response(
+        parts=[
+            _thought_part("Need the page text.", b"sig-thought"),
+            _function_part("get_paper_pages", {"start_page": 1, "end_page": 1}, signature),
+        ]
+    )
+    calls = _calls_of(response)
+    captured = ToolCall(
+        name=calls[0]["name"],
+        args=calls[0]["args"],
+        thought_signature=calls[0]["thought_signature"],
+    )
+    assert captured.name == "get_paper_pages"
+    assert captured.thought_signature == signature
+    _, contents = _to_gemini_contents(
+        [
+            {"role": "user", "content": "Read page 1"},
+            {
+                "role": "assistant",
+                "content": None,
+                "thought_parts": [{"thought": True, "text": "Need the page text.", "thought_signature": b"sig-thought"}],
+                "tool_calls": [
+                    {
+                        "id": "call_0",
+                        "type": "function",
+                        "thought_signature": captured.thought_signature,
+                        "function": {"name": captured.name, "arguments": '{"start_page":1,"end_page":1}'},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "content": '{"pages":[{"page":1}]}'},
+        ]
+    )
+    model_parts = _model_parts(contents)
+    assert model_parts[0]["thought"] is True
+    assert model_parts[0]["thought_signature"] == b"sig-thought"
+    function_part = next(part for part in model_parts if "function_call" in part)
+    assert function_part["thought_signature"] == signature
+    assert function_part["function_call"]["name"] == "get_paper_pages"
+
+
+@pytest.mark.asyncio
+async def test_follow_up_generate_reemits_thought_signature(tmp_path) -> None:
+    database, store, paper = await _paper_store(tmp_path)
+    signature = b"vertex-thought-signature"
+    models = _Models(
+        [
+            _gemini_response(
+                parts=[_function_part("get_paper_pages", {"start_page": 1, "end_page": 1}, signature)]
+            ),
+            _gemini_response(text="Self-attention replaces recurrence [p. 1]."),
+        ]
+    )
+    shim = ManagedGeminiClient(
+        ManagedGeminiProvider(
+            project="sheiksadi-dev",
+            location="global",
+            model="gemini-3.8-flash",
+            client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+        )
+    )
+    try:
+        events = [
+            event
+            async for event in iter_react_events(
+                store=store,
+                paper=paper,
+                history=[],
+                user_message="What replaces recurrence?",
+                client=shim,
+                model=shim.model,
+                provider="gemini",
+                exa_key=None,
+                x_token=None,
+            )
+        ]
+    finally:
+        await database.close()
+    assert any(name == "tool_result" for name, _data in events)
+    follow_up = models.calls[1]["contents"]
+    function_part = next(part for part in _model_parts(follow_up) if "function_call" in part)
+    assert function_part["thought_signature"] == signature
+    user_turns = [item for item in follow_up if item.get("role") == "user"]
+    assert any("function_response" in part for turn in user_turns for part in turn["parts"])
+
+
+@pytest.mark.asyncio
+async def test_parallel_tool_calls_keep_first_thought_signature(tmp_path) -> None:
+    database, store, paper = await _paper_store(tmp_path)
+    signature = b"parallel-sig"
+    models = _Models(
+        [
+            _gemini_response(
+                parts=[
+                    _function_part("search_paper", {"query": "attention", "top_k": 3}, signature),
+                    _function_part("get_paper_pages", {"start_page": 1, "end_page": 1}),
+                ]
+            ),
+            _gemini_response(text="Self-attention replaces recurrence [p. 1]."),
+        ]
+    )
+    shim = ManagedGeminiClient(
+        ManagedGeminiProvider(
+            project="sheiksadi-dev",
+            location="global",
+            model="gemini-4-hydrogen",
+            client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+        )
+    )
+    try:
+        events = [
+            event
+            async for event in iter_react_events(
+                store=store,
+                paper=paper,
+                history=[],
+                user_message="Search and read.",
+                client=shim,
+                model=shim.model,
+                provider="gemini",
+                exa_key=None,
+                x_token=None,
+            )
+        ]
+    finally:
+        await database.close()
+    assert sum(1 for name, _data in events if name == "tool_result") == 2
+    follow_up = models.calls[1]["contents"]
+    model_turn = next(item for item in follow_up if item.get("role") == "model" and any("function_call" in part for part in item["parts"]))
+    function_parts = [part for part in model_turn["parts"] if "function_call" in part]
+    assert [part["function_call"]["name"] for part in function_parts] == ["search_paper", "get_paper_pages"]
+    assert function_parts[0]["thought_signature"] == signature
+    assert "thought_signature" not in function_parts[1]
+    response_turns = [
+        item
+        for item in follow_up
+        if item.get("role") == "user" and any("function_response" in part for part in item["parts"])
+    ]
+    assert len(response_turns) == 1
+    assert [part["function_response"]["name"] for part in response_turns[0]["parts"]] == [
+        "search_paper",
+        "get_paper_pages",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_multi_round_tool_loop_keeps_each_thought_signature(tmp_path) -> None:
+    database, store, paper = await _paper_store(tmp_path)
+    first = b"round-one-sig"
+    second = b"round-two-sig"
+    models = _Models(
+        [
+            _gemini_response(parts=[_function_part("search_paper", {"query": "attention"}, first)]),
+            _gemini_response(parts=[_function_part("get_paper_pages", {"start_page": 1, "end_page": 1}, second)]),
+            _gemini_response(text="Self-attention replaces recurrence [p. 1]."),
+        ]
+    )
+    shim = ManagedGeminiClient(
+        ManagedGeminiProvider(
+            project="sheiksadi-dev",
+            location="global",
+            model="gemini-3.8-flash",
+            client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+        )
+    )
+    try:
+        events = [
+            event
+            async for event in iter_react_events(
+                store=store,
+                paper=paper,
+                history=[],
+                user_message="Find the claim.",
+                client=shim,
+                model=shim.model,
+                provider="gemini",
+                exa_key=None,
+                x_token=None,
+            )
+        ]
+    finally:
+        await database.close()
+    assert sum(1 for name, _data in events if name == "tool_result") == 2
+    third = models.calls[2]["contents"]
+    signatures = [
+        part.get("thought_signature")
+        for part in _model_parts(third)
+        if "function_call" in part
+    ]
+    assert signatures == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_generate_failure_logs_status_without_secrets(caplog: pytest.LogCaptureFixture) -> None:
+    install_redaction()
+    secret = "sk-supersecretvalue1234"
+
+    class Boom(Exception):
+        status_code = 400
+        headers = {"Authorization": f"Bearer {secret}"}
+
+        def __str__(self) -> str:
+            return f"INVALID_ARGUMENT: missing thought_signature {secret}"
+
+    class FailingModels:
+        async def generate_content(self, **_kwargs):
+            raise Boom()
+
+    provider = ManagedGeminiProvider(
+        project="sheiksadi-dev",
+        location="global",
+        model="gemini-3.8-flash",
+        client=SimpleNamespace(aio=SimpleNamespace(models=FailingModels())),
+    )
+    caplog.set_level(logging.ERROR)
+    with pytest.raises(Boom):
+        await provider.generate([{"role": "user", "content": "Hi"}])
+    assert "status=400" in caplog.text
+    assert "missing thought_signature" in caplog.text
+    assert secret not in caplog.text
+    assert "Authorization" not in caplog.text
+    assert "[redacted]" in caplog.text
+
+
+def test_gemini_helpers_do_not_import_google_sdk() -> None:
+    assert "app.agent.llm" in sys.modules
+    assert not any(name == "google" or name.startswith("google.genai") for name in sys.modules)
