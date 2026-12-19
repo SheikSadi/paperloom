@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from app.adapters.base import Store
+from app.agent.llm import log_upstream_llm_failure
 from app.agent.providers import GeminiManagedProvider
 from app.agent.tools import TOOL_SPECS, dispatch_tool
 from app.models import MessageRecord, PaperRecord
@@ -24,6 +25,24 @@ Cite paper pages inline as [p. N], where N is the 1-indexed page number returned
 Never invent a page number. If the paper does not say it, say so.
 web_search and x_search are for context outside the paper. Label those sources as outside the paper and do not give them [p. N] citations.
 Keep answers tight and specific."""
+
+
+def _messages_for_client(messages: list[dict[str, Any]], provider: str) -> list[dict[str, Any]]:
+    """OpenAI-compatible providers ignore Gemini thought signatures and thought parts."""
+
+    if provider.strip().lower() == "gemini":
+        return messages
+    cleaned: list[dict[str, Any]] = []
+    for message in messages:
+        item = {key: value for key, value in message.items() if key not in {"thought_parts", "thought_signature"}}
+        calls = item.get("tool_calls")
+        if calls:
+            item["tool_calls"] = [
+                {key: value for key, value in call.items() if key != "thought_signature"}
+                for call in calls
+            ]
+        cleaned.append(item)
+    return cleaned
 
 
 def extract_citations(text: str) -> list[int]:
@@ -97,11 +116,12 @@ async def iter_react_events(
 
     for step in range(MAX_STEPS):
         text_parts: list[str] = []
-        tool_acc: dict[int, dict[str, str]] = {}
+        thought_parts: list[dict[str, Any]] = []
+        tool_acc: dict[int, dict[str, Any]] = {}
         try:
             stream = await client.chat.completions.create(
                 model=model,
-                messages=messages,
+                messages=_messages_for_client(messages, provider),
                 tools=TOOL_SPECS,
                 stream=True,
                 temperature=0.2,
@@ -121,16 +141,22 @@ async def iter_react_events(
                 if content:
                     text_parts.append(content)
                     assistant_parts.append(content)
+                for thought in getattr(delta, "thought_parts", None) or []:
+                    if isinstance(thought, dict):
+                        thought_parts.append(thought)
                 for tool_call in getattr(delta, "tool_calls", None) or []:
                     index = getattr(tool_call, "index", None)
                     slot_index = 0 if index is None else int(index)
                     slot = tool_acc.setdefault(
                         slot_index,
-                        {"id": "", "name": "", "arguments": ""},
+                        {"id": "", "name": "", "arguments": "", "thought_signature": None},
                     )
                     call_id = getattr(tool_call, "id", None)
                     if call_id:
                         slot["id"] = call_id
+                    signature = getattr(tool_call, "thought_signature", None)
+                    if signature is not None:
+                        slot["thought_signature"] = signature
                     function = getattr(tool_call, "function", None)
                     if function is None:
                         continue
@@ -140,7 +166,8 @@ async def iter_react_events(
                     arguments = getattr(function, "arguments", None)
                     if arguments:
                         slot["arguments"] += arguments
-        except Exception:
+        except Exception as exc:
+            log_upstream_llm_failure(exc, provider=provider, model=model)
             pending = _unreported_usage()
             if pending:
                 yield "usage", {"model": model, **pending}
@@ -161,23 +188,25 @@ async def iter_react_events(
         for index, tool_call in enumerate(ordered):
             if not tool_call["id"]:
                 tool_call["id"] = f"call_{step}_{index}"
-            message_calls.append(
-                {
-                    "id": tool_call["id"],
-                    "type": "function",
-                    "function": {
-                        "name": tool_call["name"],
-                        "arguments": tool_call["arguments"] or "{}",
-                    },
-                }
-            )
-        messages.append(
-            {
-                "role": "assistant",
-                "content": "".join(text_parts) or None,
-                "tool_calls": message_calls,
+            payload = {
+                "id": tool_call["id"],
+                "type": "function",
+                "function": {
+                    "name": tool_call["name"],
+                    "arguments": tool_call["arguments"] or "{}",
+                },
             }
-        )
+            if tool_call.get("thought_signature") is not None:
+                payload["thought_signature"] = tool_call["thought_signature"]
+            message_calls.append(payload)
+        assistant_message: dict[str, Any] = {
+            "role": "assistant",
+            "content": "".join(text_parts) or None,
+            "tool_calls": message_calls,
+        }
+        if thought_parts:
+            assistant_message["thought_parts"] = thought_parts
+        messages.append(assistant_message)
         for tool_call in ordered:
             try:
                 parsed = json.loads(tool_call["arguments"] or "{}")

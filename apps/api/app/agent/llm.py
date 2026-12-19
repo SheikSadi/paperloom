@@ -13,9 +13,14 @@ Bring-your-own OpenAI-compatible endpoints stay on the SSRF-pinned client in
 """
 
 import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
+
+from app.security.redact import scrub
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-3.8-flash"
 PRO_MODEL = "gemini-4-hydrogen"
@@ -35,10 +40,21 @@ class TokenUsage:
 
 
 @dataclass(slots=True)
+class ToolCall:
+    """One model-emitted function call, including Gemini thought signatures."""
+
+    name: str
+    args: dict[str, Any]
+    id: str = ""
+    thought_signature: bytes | str | None = None
+
+
+@dataclass(slots=True)
 class GeminiResult:
     text: str
     tool_calls: list[dict[str, Any]]
     usage: TokenUsage
+    thought_parts: list[dict[str, Any]] = field(default_factory=list)
 
 
 def resolve_gemini_model(model: str | None) -> str:
@@ -73,12 +89,138 @@ def _function_declarations(tools: list[dict[str, Any]] | None) -> list[dict[str,
     return declarations
 
 
+def _signature_of(obj: Any) -> bytes | str | None:
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        value = obj.get("thought_signature", obj.get("thoughtSignature"))
+    else:
+        value = getattr(obj, "thought_signature", None)
+        if value is None:
+            value = getattr(obj, "thoughtSignature", None)
+    if value is None or value == "":
+        return None
+    if isinstance(value, (bytes, str)):
+        return value
+    try:
+        return bytes(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _attr(obj: Any, *names: str) -> Any:
+    if obj is None:
+        return None
+    if isinstance(obj, dict):
+        for name in names:
+            if name in obj and obj[name] is not None:
+                return obj[name]
+        return None
+    for name in names:
+        value = getattr(obj, name, None)
+        if value is not None:
+            return value
+    return None
+
+
+def _candidate_parts(response: Any) -> list[Any]:
+    candidates = _attr(response, "candidates") or []
+    if not candidates:
+        return []
+    content = _attr(candidates[0], "content")
+    parts = _attr(content, "parts") or []
+    return list(parts)
+
+
+def _is_thought_part(part: Any) -> bool:
+    thought = _attr(part, "thought")
+    return bool(thought) and _attr(part, "function_call", "functionCall") is None
+
+
+def _thought_part_dict(part: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {"thought": True}
+    text = _attr(part, "text")
+    if text:
+        payload["text"] = str(text)
+    signature = _signature_of(part)
+    if signature is not None:
+        payload["thought_signature"] = signature
+    return payload
+
+
+def _function_call_of(part: Any) -> Any:
+    return _attr(part, "function_call", "functionCall")
+
+
+def _parse_args(raw_args: Any) -> dict[str, Any]:
+    try:
+        args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args or {})
+    except (json.JSONDecodeError, TypeError, ValueError):
+        args = {}
+    if not isinstance(args, dict):
+        return {"value": args}
+    return args
+
+
+def _call_dict(call: Any, *, thought_signature: bytes | str | None = None) -> dict[str, Any] | None:
+    if isinstance(call, dict):
+        name = str(call.get("name") or "")
+        args = call.get("args") or {}
+        call_id = str(call.get("id") or "")
+        signature = thought_signature if thought_signature is not None else _signature_of(call)
+    else:
+        name = str(getattr(call, "name", "") or "")
+        args = getattr(call, "args", None) or {}
+        call_id = str(getattr(call, "id", "") or "")
+        signature = thought_signature if thought_signature is not None else _signature_of(call)
+    if not name:
+        return None
+    parsed_args = args if isinstance(args, dict) else _parse_args(args)
+    parsed = ToolCall(name=name, args=parsed_args, id=call_id, thought_signature=signature)
+    payload: dict[str, Any] = {"name": parsed.name, "args": parsed.args}
+    if parsed.id:
+        payload["id"] = parsed.id
+    if parsed.thought_signature is not None:
+        payload["thought_signature"] = parsed.thought_signature
+    return payload
+
+
 def _contents(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """Rebuild Gemini contents, keeping thought signatures on functionCall parts.
+
+    Parallel tool results are grouped into one user turn so Vertex sees
+    ``FC1+signature, FC2, FR1, FR2`` rather than interleaved call/response pairs.
+    """
+
     system_parts: list[str] = []
     contents: list[dict[str, Any]] = []
     names_by_id: dict[str, str] = {}
+    pending_tool_parts: list[dict[str, Any]] = []
+
+    def flush_tool_parts() -> None:
+        nonlocal pending_tool_parts
+        if pending_tool_parts:
+            contents.append({"role": "user", "parts": pending_tool_parts})
+            pending_tool_parts = []
+
     for message in messages:
         role = message.get("role")
+        if role == "tool":
+            raw = message.get("content") or "{}"
+            try:
+                payload = json.loads(raw) if isinstance(raw, str) else raw
+            except json.JSONDecodeError:
+                payload = {"result": raw}
+            if not isinstance(payload, dict):
+                payload = {"result": payload}
+            call_id = str(message.get("tool_call_id") or "")
+            name = names_by_id.get(call_id, "") or "tool"
+            function_response: dict[str, Any] = {"name": name, "response": payload}
+            if call_id:
+                function_response["id"] = call_id
+            pending_tool_parts.append({"function_response": function_response})
+            continue
+        flush_tool_parts()
         if role == "system":
             if message.get("content"):
                 system_parts.append(str(message["content"]))
@@ -88,41 +230,39 @@ def _contents(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]
             continue
         if role == "assistant":
             parts: list[dict[str, Any]] = []
+            for thought in message.get("thought_parts") or []:
+                if isinstance(thought, dict):
+                    parts.append(_thought_part_dict(thought))
             if message.get("content"):
-                parts.append({"text": str(message["content"])})
+                text_part: dict[str, Any] = {"text": str(message["content"])}
+                text_signature = _signature_of(message)
+                if text_signature is not None:
+                    text_part["thought_signature"] = text_signature
+                parts.append(text_part)
             for call in message.get("tool_calls") or []:
                 function = call.get("function") or {}
                 name = str(function.get("name") or "")
-                raw_args = function.get("arguments") or "{}"
-                try:
-                    args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-                except (json.JSONDecodeError, TypeError, ValueError):
-                    args = {}
-                if not isinstance(args, dict):
-                    args = {"value": args}
+                args = _parse_args(function.get("arguments") or {})
                 call_id = str(call.get("id") or "")
                 if call_id:
                     names_by_id[call_id] = name
-                parts.append({"function_call": {"name": name, "args": args}})
+                function_call: dict[str, Any] = {"name": name, "args": args}
+                if call_id:
+                    function_call["id"] = call_id
+                part: dict[str, Any] = {"function_call": function_call}
+                signature = _signature_of(call)
+                if signature is not None:
+                    part["thought_signature"] = signature
+                parts.append(part)
             if parts:
                 contents.append({"role": "model", "parts": parts})
             continue
-        if role == "tool":
-            raw = message.get("content") or "{}"
-            try:
-                payload = json.loads(raw) if isinstance(raw, str) else raw
-            except json.JSONDecodeError:
-                payload = {"result": raw}
-            if not isinstance(payload, dict):
-                payload = {"result": payload}
-            name = names_by_id.get(str(message.get("tool_call_id") or ""), "") or "tool"
-            contents.append(
-                {
-                    "role": "user",
-                    "parts": [{"function_response": {"name": name, "response": payload}}],
-                }
-            )
+    flush_tool_parts()
     return "\n\n".join(system_parts), contents
+
+
+def _to_gemini_contents(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    return _contents(messages)
 
 
 def _usage_of(response: Any) -> TokenUsage:
@@ -144,22 +284,71 @@ def _text_of(response: Any) -> str:
 
 
 def _calls_of(response: Any) -> list[dict[str, Any]]:
-    calls = getattr(response, "function_calls", None) or []
     parsed: list[dict[str, Any]] = []
+    parts = _candidate_parts(response)
+    if parts:
+        for part in parts:
+            function_call = _function_call_of(part)
+            if function_call is None:
+                continue
+            signature = _signature_of(part)
+            if signature is None:
+                signature = _signature_of(function_call)
+            call = _call_dict(function_call, thought_signature=signature)
+            if call is not None:
+                parsed.append(call)
+        if parsed:
+            return parsed
+    calls = getattr(response, "function_calls", None) or []
+    if isinstance(response, dict) and not calls:
+        calls = response.get("function_calls") or []
     for call in calls:
-        if isinstance(call, dict):
-            name = str(call.get("name") or "")
-            args = call.get("args") or {}
-        else:
-            name = str(getattr(call, "name", "") or "")
-            args = getattr(call, "args", None) or {}
-        if not isinstance(args, dict):
-            try:
-                args = dict(args)
-            except (TypeError, ValueError):
-                args = {}
-        parsed.append({"name": name, "args": args})
+        item = _call_dict(call)
+        if item is not None:
+            parsed.append(item)
     return parsed
+
+
+def _thought_parts_of(response: Any) -> list[dict[str, Any]]:
+    parts = []
+    for part in _candidate_parts(response):
+        if _is_thought_part(part):
+            parts.append(_thought_part_dict(part))
+    return parts
+
+
+def upstream_status_of(exc: BaseException) -> str:
+    for attr in ("status_code", "code", "status"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            return str(value)
+        if isinstance(value, str) and value.isdigit():
+            return value
+    response = getattr(exc, "response", None)
+    if response is not None:
+        code = getattr(response, "status_code", None)
+        if isinstance(code, int):
+            return str(code)
+    return "unknown"
+
+
+def sanitized_upstream_error(exc: BaseException) -> str:
+    message = str(getattr(exc, "message", None) or exc)
+    scrubbed = scrub(message)
+    text = scrubbed if isinstance(scrubbed, str) else message
+    return text.replace("\n", " ")[:500]
+
+
+def log_upstream_llm_failure(exc: BaseException, *, provider: str, model: str) -> None:
+    """Log the upstream HTTP status and a secret-safe error. Never logs headers or keys."""
+
+    logger.error(
+        "upstream llm request failed provider=%s model=%s status=%s error=%s",
+        provider,
+        model,
+        upstream_status_of(exc),
+        sanitized_upstream_error(exc),
+    )
 
 
 class ManagedGeminiProvider:
@@ -211,25 +400,46 @@ class ManagedGeminiProvider:
         declarations = _function_declarations(tools)
         if declarations:
             config["tools"] = [{"function_declarations": declarations}]
-        response = await self._sdk().aio.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=config,
+        try:
+            response = await self._sdk().aio.models.generate_content(
+                model=self.model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:
+            log_upstream_llm_failure(exc, provider="gemini", model=self.model)
+            raise
+        return GeminiResult(
+            text=_text_of(response),
+            tool_calls=_calls_of(response),
+            usage=_usage_of(response),
+            thought_parts=_thought_parts_of(response),
         )
-        return GeminiResult(text=_text_of(response), tool_calls=_calls_of(response), usage=_usage_of(response))
 
 
-def _chunk(*, content: str | None = None, tool_calls: list[Any] | None = None, usage: Any | None = None) -> Any:
-    delta = SimpleNamespace(content=content, tool_calls=tool_calls)
+def _chunk(
+    *,
+    content: str | None = None,
+    tool_calls: list[Any] | None = None,
+    usage: Any | None = None,
+    thought_parts: list[dict[str, Any]] | None = None,
+) -> Any:
+    delta = SimpleNamespace(content=content, tool_calls=tool_calls, thought_parts=thought_parts)
     choices = []
-    if content is not None or tool_calls:
+    if content is not None or tool_calls or thought_parts:
         choices.append(SimpleNamespace(delta=delta, finish_reason=None))
     return SimpleNamespace(choices=choices, usage=usage)
 
 
-def _tool(index: int, call_id: str, name: str, arguments: str) -> Any:
+def _tool(
+    index: int,
+    call_id: str,
+    name: str,
+    arguments: str,
+    thought_signature: bytes | str | None = None,
+) -> Any:
     function = SimpleNamespace(name=name, arguments=arguments)
-    return SimpleNamespace(index=index, id=call_id, function=function)
+    return SimpleNamespace(index=index, id=call_id, function=function, thought_signature=thought_signature)
 
 
 class _Completions:
@@ -239,6 +449,8 @@ class _Completions:
     async def create(self, **kwargs: Any) -> Any:
         result = await self._provider.generate(kwargs.get("messages") or [], kwargs.get("tools"))
         chunks: list[Any] = []
+        if result.thought_parts:
+            chunks.append(_chunk(thought_parts=result.thought_parts))
         if result.text:
             chunks.append(_chunk(content=result.text))
         for index, call in enumerate(result.tool_calls):
@@ -247,9 +459,10 @@ class _Completions:
                     tool_calls=[
                         _tool(
                             index,
-                            f"call_{index}",
+                            str(call.get("id") or f"call_{index}"),
                             call["name"],
                             json.dumps(call["args"]),
+                            thought_signature=call.get("thought_signature"),
                         )
                     ]
                 )
@@ -329,7 +542,8 @@ async def smoke_managed_gemini(settings: Any, model: str | None):
                 [{"role": "user", "content": "Reply with the single letter p."}],
                 tools=None,
             )
-        except Exception:
+        except Exception as exc:
+            log_upstream_llm_failure(exc, provider="gemini", model=provider.model)
             return SmokeResult(ok=False, method="gemini", detail="Gemini could not be reached.")
         if not result.text.strip():
             return SmokeResult(ok=False, method="gemini", detail="Gemini returned an empty reply.")
