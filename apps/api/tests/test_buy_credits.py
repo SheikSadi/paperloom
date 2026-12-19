@@ -493,6 +493,113 @@ async def test_stale_paid_and_free_holds_restore_only_matching_counters() -> Non
     assert int(backend.docs["platform/managed_spend"]["paid_spent_microusd"]) == 11_000
 
 
+def _band_settings(tmp_path) -> Settings:
+    """Hold is ~$0.459, so $0.50 free spend sits inside ($0.90 - hold, $0.90)."""
+
+    return _settings(
+        tmp_path,
+        managed_margin_pct=25,
+        gemini_max_output_tokens=4096,
+        web_search_microusd=5_000,
+        x_search_microusd=10_000,
+    )
+
+
+async def _chat_once(tmp_path, monkeypatch, *, uid: str, paper_id: str, spend: dict, user: dict):
+    from app.billing.spend_cap import estimate_managed_hold_microusd
+
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    settings = _band_settings(tmp_path)
+    hold = estimate_managed_hold_microusd(settings, "gemini-3.8-flash")
+    assert 500_000 < 900_000
+    assert 500_000 + hold > 900_000
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=_Vault("gemini-3.8-flash"),
+        billing=ledger,
+        billing_enabled=True,
+    )
+    calls = {"vertex": 0}
+    _install_gemini(monkeypatch, calls)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user(uid):
+        paper = await _seed_paper(store, paper_id)
+    backend.docs[f"users/{uid}"].update(user)
+    backend.docs["platform/managed_spend"] = spend
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", uid, f"{uid}@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/agent/chat",
+                headers=headers,
+                json={"paper_id": paper.id, "message": "Band turn"},
+            )
+    return response, backend, calls
+
+
+@pytest.mark.asyncio
+async def test_paying_user_in_user_hold_band_succeeds_on_credits(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    response, backend, calls = await _chat_once(
+        tmp_path,
+        monkeypatch,
+        uid="user-band-a",
+        paper_id="p_aaaaaaaaaaaaaaa9",
+        spend={"spent_microusd": 100_000, "reserved_microusd": 0},
+        user={"managed_spend_microusd": 500_000, "credit_balance_microusd": 5_000_000, "plan": "free"},
+    )
+    assert response.status_code == 200
+    assert calls["vertex"] == 1
+    assert int(backend.docs["users/user-band-a"]["managed_spend_microusd"]) == 500_000
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 100_000
+    assert int(backend.docs["users/user-band-a"]["credit_balance_microusd"]) < 5_000_000
+    holds = [doc for path, doc in backend.docs.items() if path.startswith("platform/managed_spend/holds/")]
+    assert holds and holds[0]["funding_source"] == "credits"
+
+
+@pytest.mark.asyncio
+async def test_paying_user_in_global_hold_band_succeeds_on_credits(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    response, backend, calls = await _chat_once(
+        tmp_path,
+        monkeypatch,
+        uid="user-band-b",
+        paper_id="p_bbbbbbbbbbbbbbb9",
+        spend={"spent_microusd": 500_000, "reserved_microusd": 0},
+        user={"managed_spend_microusd": 0, "credit_balance_microusd": 5_000_000, "plan": "free"},
+    )
+    assert response.status_code == 200
+    assert calls["vertex"] == 1
+    assert int(backend.docs["users/user-band-b"].get("managed_spend_microusd") or 0) == 0
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 500_000
+    assert int(backend.docs["users/user-band-b"]["credit_balance_microusd"]) < 5_000_000
+    holds = [doc for path, doc in backend.docs.items() if path.startswith("platform/managed_spend/holds/")]
+    assert holds and holds[0]["funding_source"] == "credits"
+
+
+@pytest.mark.asyncio
+async def test_free_user_in_hold_band_still_returns_402(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    response, backend, calls = await _chat_once(
+        tmp_path,
+        monkeypatch,
+        uid="user-band-c",
+        paper_id="p_ccccccccccccccc9",
+        spend={"spent_microusd": 500_000, "reserved_microusd": 0},
+        user={"managed_spend_microusd": 500_000, "credit_balance_microusd": 0, "plan": "free"},
+    )
+    assert response.status_code == 402
+    assert response.json()["detail"]["code"] == "managed_ai_credit_limit"
+    assert calls["vertex"] == 0
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 500_000
+
+
 @pytest.mark.asyncio
 async def test_local_storage_billing_options_stay_offline(tmp_path) -> None:
     app = create_app(Settings(storage="local", data_dir=tmp_path))

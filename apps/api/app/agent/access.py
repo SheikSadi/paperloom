@@ -51,24 +51,6 @@ async def authorize_managed_gemini(services: object, model: str) -> str:
 async def _prefer_paid_credits(services: object) -> bool:
     """Use paid credits once the free managed spend cap is already reached."""
 
-    from app.billing.spend_cap import block_microusd, read_managed_spend
-    from app.security.identity import require_uid
+    from app.billing.spend_cap import turn_spend_funding
 
-    settings = getattr(services, "settings", None)
-    if settings is None:
-        return False
-    try:
-        state = await read_managed_spend(services, require_uid())
-    except Exception:
-        return False
-    balance = max(0, int(state.get("credit_balance_microusd") or 0))
-    if balance <= 0:
-        return False
-    block = block_microusd(settings)
-    user_total = max(0, int(state.get("user_spent_microusd") or 0)) + max(
-        0, int(state.get("user_reserved_microusd") or 0)
-    )
-    global_total = max(0, int(state.get("global_spent_microusd") or 0)) + max(
-        0, int(state.get("global_reserved_microusd") or 0)
-    )
-    return user_total >= block or global_total >= block
+    return turn_spend_funding.get() == "credits"

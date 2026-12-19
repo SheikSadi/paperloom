@@ -15,6 +15,7 @@ not called.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 from fastapi import HTTPException
@@ -28,6 +29,8 @@ from app.billing.metering import (
     tool_cost_microusd,
 )
 from app.security.identity import require_uid
+
+turn_spend_funding: ContextVar[str] = ContextVar("paperloom_turn_spend_funding", default="free")
 
 CAP_CODE = "managed_ai_credit_limit"
 UNAVAILABLE_CODE = "managed_ai_spend_unavailable"
@@ -299,7 +302,7 @@ async def open_managed_spend_hold(
 
     hold_id = f"s_{uuid4().hex[:16]}"
     try:
-        await reserve(
+        reserved = await reserve(
             uid,
             amount,
             hold_id,
@@ -310,6 +313,10 @@ async def open_managed_spend_hold(
             paid_cap_microusd=paid_cap_microusd(settings),
             paid_block_microusd=paid_block_microusd(settings),
         )
+        funding = "free"
+        if isinstance(reserved, dict) and str(reserved.get("funding_source") or "") == "credits":
+            funding = "credits"
+        turn_spend_funding.set(funding)
     except ManagedSpendCapReached as exc:
         raise_cap(exc.payload)
     except ManagedSpendUnavailable as exc:

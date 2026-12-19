@@ -684,6 +684,7 @@ class FirestoreBillingLedger:
                 global_spent=global_spent,
                 global_reserved=global_reserved,
                 block=block,
+                amount=amount,
             )
             if funding == "free":
                 if global_spent + global_reserved + amount > block:
@@ -1040,6 +1041,7 @@ def _funding_source(
     global_spent: int,
     global_reserved: int,
     block: int,
+    amount: int = 0,
 ) -> str:
     """Credit-paid when this turn will debit purchased credits."""
 
@@ -1047,7 +1049,15 @@ def _funding_source(
     balance = _credit_balance(user)
     if plan in PAID_PLANS:
         return "credits"
-    over_free_cap = (user_spent + user_reserved) >= block or (global_spent + global_reserved) >= block
+    # Same predicate as the free-cap rejection: already at the block, or this
+    # hold would push spent+reserved over it.
+    hold = max(0, int(amount))
+    over_free_cap = (
+        (user_spent + user_reserved) >= block
+        or (user_spent + user_reserved + hold) > block
+        or (global_spent + global_reserved) >= block
+        or (global_spent + global_reserved + hold) > block
+    )
     resolved = resolve_gemini_model(model) if model else ""
     quota_exhausted = int(quota.get("turns") or 0) >= max(0, int(daily_limit))
     if balance > 0 and (over_free_cap or quota_exhausted or resolved == PRO_MODEL):
