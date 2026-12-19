@@ -11,7 +11,7 @@ Document layout, in addition to the usage log:
   billing_webhook_events/{idempotency_key}
   topup_trx/{provider}_{trx_id}
   platform/managed_spend
-  platform/managed_spend_holds/{hold_id}
+  platform/managed_spend/holds/{hold_id}
 """
 
 from datetime import datetime, timezone
@@ -603,7 +603,7 @@ class FirestoreBillingLedger:
         """Release pending holds older than the turn TTL so a crash cannot wedge the cap."""
 
         try:
-            rows = await self.backend.list_collection("platform/managed_spend_holds")
+            rows = await self.backend.list_collection("platform/managed_spend/holds")
         except Exception as exc:
             raise ManagedSpendUnavailable() from exc
         reclaimed = 0
@@ -639,7 +639,7 @@ class FirestoreBillingLedger:
         block = max(1, int(block_microusd))
         user_path = f"users/{uid}"
         global_path = "platform/managed_spend"
-        hold_path = f"platform/managed_spend_holds/{hold_id}"
+        hold_path = f"platform/managed_spend/holds/{hold_id}"
 
         await self.reclaim_stale_managed_spend_holds()
 
@@ -732,7 +732,7 @@ class FirestoreBillingLedger:
         actual = max(0, int(actual_cost_microusd))
         user_path = f"users/{uid}"
         global_path = "platform/managed_spend"
-        hold_path = f"platform/managed_spend_holds/{hold_id}"
+        hold_path = f"platform/managed_spend/holds/{hold_id}"
 
         async def op(txn: Any) -> dict[str, Any]:
             hold = await txn.get(hold_path)
@@ -798,7 +798,7 @@ class FirestoreBillingLedger:
         hold_id = _safe_key(hold_id, "spend hold id")
         user_path = f"users/{uid}"
         global_path = "platform/managed_spend"
-        hold_path = f"platform/managed_spend_holds/{hold_id}"
+        hold_path = f"platform/managed_spend/holds/{hold_id}"
 
         async def op(txn: Any) -> dict[str, Any]:
             hold = await txn.get(hold_path)
@@ -847,7 +847,7 @@ class FirestoreBillingLedger:
         hold_id = _safe_key(hold_id, "spend hold id")
         user_path = f"users/{uid}"
         global_path = "platform/managed_spend"
-        hold_path = f"platform/managed_spend_holds/{hold_id}"
+        hold_path = f"platform/managed_spend/holds/{hold_id}"
 
         async def op(txn: Any) -> dict[str, Any]:
             hold = await txn.get(hold_path)
