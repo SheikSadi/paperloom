@@ -23,7 +23,7 @@ Turn the skeletons into the deployment at `research.ai4pbd.com` without changing
 - GCS blob cache on the Terraform bucket for the shared PDF and extracted Markdown.
 - Cloud KMS envelope encryption: a data key wraps each BYOK secret with AES-256-GCM; Cloud KMS wraps the data key. The envelope lives on `users/{uid}`.
 - Google sign-in on the web app and a short-lived HMAC user assertion to the API. Local mode does not require it.
-- Managed Gemini (`gemini-2.5-flash`, `gemini-2.5-pro`) with token usage written to Firestore.
+- Managed Gemini (`gemini-3.8-flash`, `gemini-4-hydrogen`) on Vertex AI `global`, with token usage written to Firestore.
 - `STORAGE=gcp` factory selects those adapters. Local mode stays free of Google client imports.
 - Build and deploy the two Dockerfiles to Cloud Run in `sheiksadi-dev` / `us-central1` with `min_instances = 0`.
 - Apply `infra/terraform`, then the Cloudflare CNAME module for `research.ai4pbd.com`.

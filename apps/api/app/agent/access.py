@@ -10,9 +10,9 @@ from contextvars import ContextVar
 
 from fastapi import HTTPException
 
+from app.agent.llm import PRO_MODEL
 from app.security.identity import current_email
 
-PRO_MODEL = "gemini-2.5-pro"
 # free | allowlist | credits. The chat route reserves only for credits.
 turn_billing_mode: ContextVar[str] = ContextVar("paperloom_turn_billing", default="free")
 

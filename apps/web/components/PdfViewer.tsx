@@ -8,8 +8,15 @@ import {
   useState,
 } from "react";
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentProxy } from "pdfjs-dist";
+import {
+  createPdfLoadSession,
+  pdfPageCountLabel,
+  shouldShowPdfLoading,
+} from "@/lib/pdf-load";
 
-GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+if (typeof window !== "undefined") {
+  GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+}
 
 export type PdfHandle = {
   jumpToPage: (page: number) => void;
@@ -25,11 +32,13 @@ export const PdfViewer = forwardRef<
   const textRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const pdfRef = useRef<PDFDocumentProxy | null>(null);
+  const sessionRef = useRef(createPdfLoadSession());
   const [page, setPage] = useState(1);
   const [pageCount, setPageCount] = useState(0);
   const [scale, setScale] = useState(1.15);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
+  const [painted, setPainted] = useState(false);
   const [quote, setQuote] = useState<QuotePop | null>(null);
   const [draftPage, setDraftPage] = useState("1");
   const keepQuote = useRef(false);
@@ -45,29 +54,46 @@ export const PdfViewer = forwardRef<
   }));
 
   useEffect(() => {
+    const session = sessionRef.current;
+    const loadId = session.begin();
     let cancelled = false;
+    let pdf: PDFDocumentProxy | null = null;
     setReady(false);
+    setPainted(false);
     setError(null);
-    const loading = getDocument({ url: `/api/papers/${paperId}/pdf` });
-    loading.promise
-      .then((pdf) => {
-        if (cancelled) {
-          void pdf.destroy();
+    setPageCount(0);
+    setPage(1);
+
+    const loading = getDocument({
+      url: `/api/papers/${paperId}/pdf`,
+      withCredentials: true,
+    });
+
+    void loading.promise
+      .then((doc) => {
+        if (cancelled || !session.isCurrent(loadId)) {
+          void doc.destroy();
           return;
         }
-        pdfRef.current = pdf;
-        setPageCount(pdf.numPages);
+        pdf = doc;
+        pdfRef.current = doc;
+        setPageCount(doc.numPages);
         setPage(1);
         setReady(true);
       })
       .catch(() => {
-        if (!cancelled) setError("The PDF could not be opened.");
+        if (!cancelled && session.isCurrent(loadId)) {
+          setError("The PDF could not be opened.");
+        }
       });
+
     return () => {
       cancelled = true;
-      loading.destroy();
-      void pdfRef.current?.destroy();
+      session.cancelRender();
       pdfRef.current = null;
+      // Destroying the loading task can tear down the shared pdf.js worker and
+      // stall the next StrictMode mount. Ignore a stale result instead.
+      if (pdf) void pdf.destroy();
     };
   }, [paperId]);
 
@@ -98,44 +124,50 @@ export const PdfViewer = forwardRef<
   useEffect(() => {
     const pdf = pdfRef.current;
     const canvas = canvasRef.current;
-    const textLayer = textRef.current;
-    if (!pdf || !canvas || !textLayer || !ready) return;
+    const textLayerEl = textRef.current;
+    if (!pdf || !canvas || !textLayerEl || !ready) return;
+    const session = sessionRef.current;
+    const renderId = session.begin();
     let cancelled = false;
-    const context = canvas.getContext("2d");
+    const context = canvas.getContext("2d", { alpha: false });
     if (!context) return;
-    let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
-    let layer: TextLayer | null = null;
 
     void (async () => {
       const pdfPage = await pdf.getPage(page);
-      if (cancelled) return;
+      if (cancelled || !session.isCurrent(renderId)) return;
       const viewport = pdfPage.getViewport({ scale });
       const outputScale = window.devicePixelRatio || 1;
       canvas.width = Math.floor(viewport.width * outputScale);
       canvas.height = Math.floor(viewport.height * outputScale);
       canvas.style.width = `${viewport.width}px`;
       canvas.style.height = `${viewport.height}px`;
-      textLayer.style.width = `${viewport.width}px`;
-      textLayer.style.height = `${viewport.height}px`;
-      textLayer.replaceChildren();
+      textLayerEl.style.width = `${viewport.width}px`;
+      textLayerEl.style.height = `${viewport.height}px`;
+      textLayerEl.replaceChildren();
       const transform = outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined;
-      renderTask = pdfPage.render({ canvasContext: context, viewport, transform });
+      const renderTask = pdfPage.render({ canvasContext: context, viewport, transform });
+      session.setRenderTask(renderTask);
       await renderTask.promise;
-      if (cancelled) return;
-      layer = new TextLayer({
+      if (cancelled || !session.isCurrent(renderId)) return;
+      const layer = new TextLayer({
         textContentSource: pdfPage.streamTextContent(),
-        container: textLayer,
+        container: textLayerEl,
         viewport,
       });
+      session.setTextLayer(layer);
       await layer.render();
-    })().catch(() => {
-      if (!cancelled) setError("This page could not be drawn.");
+      if (cancelled || !session.isCurrent(renderId)) return;
+      setPainted(true);
+    })().catch((err: unknown) => {
+      if (cancelled || !session.isCurrent(renderId)) return;
+      const name = err && typeof err === "object" && "name" in err ? String(err.name) : "";
+      if (name === "RenderingCancelledException") return;
+      setError("This page could not be drawn.");
     });
 
     return () => {
       cancelled = true;
-      renderTask?.cancel();
-      layer?.cancel();
+      session.cancelRender();
     };
   }, [page, scale, ready]);
 
@@ -171,6 +203,8 @@ export const PdfViewer = forwardRef<
     setPage(Math.min(Math.max(1, Math.round(next)), pageCount || 1));
   }
 
+  const loading = shouldShowPdfLoading(painted, error);
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#efe8da]">
       <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-line px-3">
@@ -197,7 +231,7 @@ export const PdfViewer = forwardRef<
               className="w-12 rounded-md border border-line bg-sheet px-2 py-1 text-center"
             />
           </form>
-          <span className="text-muted">/ {pageCount || "–"}</span>
+          <span className="text-muted">/ {pdfPageCountLabel(pageCount, ready)}</span>
           <button
             type="button"
             className="rounded-md px-2 py-1 hover:bg-sheet"
@@ -229,7 +263,12 @@ export const PdfViewer = forwardRef<
       </div>
       <div ref={scrollRef} onMouseUp={onMouseUp} className="relative min-h-0 flex-1 overflow-auto">
         {error ? <p className="p-6 text-sm text-clay">{error}</p> : null}
-        <div className="mx-auto my-6 w-fit shadow-sheet">
+        {loading ? (
+          <div className="grid min-h-[24rem] place-items-center px-6 text-sm text-muted" role="status">
+            Opening the PDF…
+          </div>
+        ) : null}
+        <div className={`mx-auto my-6 w-fit shadow-sheet ${painted ? "" : "pointer-events-none absolute opacity-0"}`}>
           <div className="relative bg-white">
             <canvas ref={canvasRef} />
             <div ref={textRef} className="textLayer" />

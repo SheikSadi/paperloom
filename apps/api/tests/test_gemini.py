@@ -10,8 +10,10 @@ from app.agent.llm import (
     ManagedGeminiClient,
     ManagedGeminiProvider,
     TokenUsage,
+    managed_gemini_client,
     resolve_gemini_model,
     smoke_managed_gemini,
+    vertex_location_of,
 )
 from app.agent.react import iter_react_events
 from app.config import Settings
@@ -19,20 +21,37 @@ from app.models import ChunkRecord, PageRecord, PaperRecord
 
 
 def test_only_flash_and_pro_are_selectable() -> None:
-    assert resolve_gemini_model(None) == "gemini-2.5-flash"
-    assert resolve_gemini_model("gemini-2.5-flash") == "gemini-2.5-flash"
-    assert resolve_gemini_model("gemini-2.5-pro") == "gemini-2.5-pro"
-    assert resolve_gemini_model("gpt-4o-mini") == "gemini-2.5-flash"
-    assert resolve_gemini_model("gemini-2.0-flash") == "gemini-2.5-flash"
+    assert resolve_gemini_model(None) == "gemini-3.8-flash"
+    assert resolve_gemini_model("gemini-3.8-flash") == "gemini-3.8-flash"
+    assert resolve_gemini_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
+    assert resolve_gemini_model("gpt-4o-mini") == "gemini-3.8-flash"
+    assert resolve_gemini_model("gemini-2.0-flash") == "gemini-3.8-flash"
+
+
+def test_legacy_gemini_settings_map_to_current_models() -> None:
+    assert resolve_gemini_model("gemini-2.5-flash") == "gemini-3.8-flash"
+    assert resolve_gemini_model("gemini-3-flash-preview") == "gemini-3.8-flash"
+    assert resolve_gemini_model("gemini-2.5-pro") == "gemini-4-hydrogen"
+    assert resolve_gemini_model("gemini-3.1-pro-preview") == "gemini-4-hydrogen"
+
+
+def test_vertex_location_defaults_to_global_and_ignores_cloud_run_region() -> None:
+    settings = Settings(storage="gcp", gcp_project="sheiksadi-dev", gcp_region="us-central1")
+    assert settings.gcp_region == "us-central1"
+    assert settings.vertex_location == "global"
+    assert vertex_location_of(settings) == "global"
+    client = managed_gemini_client(settings, "gemini-2.5-flash")
+    assert client.provider.location == "global"
+    assert client.model == "gemini-3.8-flash"
 
 
 def test_sdk_import_is_lazy() -> None:
     provider = ManagedGeminiProvider(
         project="sheiksadi-dev",
-        location="us-central1",
-        model="gemini-2.5-pro",
+        location="global",
+        model="gemini-4-hydrogen",
     )
-    assert provider.model == "gemini-2.5-pro"
+    assert provider.model == "gemini-4-hydrogen"
     with pytest.raises(ImportError):
         provider._sdk()
 
@@ -60,13 +79,13 @@ async def test_generate_reports_the_sdk_token_counts() -> None:
     )
     provider = ManagedGeminiProvider(
         project="sheiksadi-dev",
-        location="us-central1",
+        location="global",
         model="not-a-gemini",
         client=SimpleNamespace(aio=SimpleNamespace(models=models)),
     )
     result = await provider.generate([{"role": "user", "content": "Reply with p."}])
-    assert provider.model == "gemini-2.5-flash"
-    assert models.calls[0]["model"] == "gemini-2.5-flash"
+    assert provider.model == "gemini-3.8-flash"
+    assert models.calls[0]["model"] == "gemini-3.8-flash"
     assert models.calls[0]["config"]["max_output_tokens"] == 4096
     assert result.usage == TokenUsage(input_tokens=9, output_tokens=1)
     assert result.text == "p"
@@ -113,8 +132,8 @@ async def test_react_loop_sums_gemini_usage(tmp_path) -> None:
     shim = ManagedGeminiClient(
         ManagedGeminiProvider(
             project="sheiksadi-dev",
-            location="us-central1",
-            model="gemini-2.5-pro",
+            location="global",
+            model="gemini-4-hydrogen",
             client=SimpleNamespace(aio=SimpleNamespace(models=models)),
         )
     )
@@ -142,7 +161,7 @@ async def test_react_loop_sums_gemini_usage(tmp_path) -> None:
     assert sum(item["input_tokens"] for item in usages) == 31
     assert sum(item["output_tokens"] for item in usages) == 12
     assert len(usages) == 2
-    assert models.calls[0]["model"] == "gemini-2.5-pro"
+    assert models.calls[0]["model"] == "gemini-4-hydrogen"
 
 
 @pytest.mark.asyncio
@@ -160,8 +179,8 @@ async def test_smoke_reports_usage_without_the_reply(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(ManagedGeminiProvider, "generate", fake_generate)
     result = await smoke_managed_gemini(
-        Settings(storage="gcp", gcp_project="sheiksadi-dev", gcp_region="us-central1"),
-        "gemini-2.5-pro",
+        Settings(storage="gcp", gcp_project="sheiksadi-dev", gcp_region="us-central1", vertex_location="global"),
+        "gemini-4-hydrogen",
     )
     assert result.ok is True
     assert result.method == "gemini"

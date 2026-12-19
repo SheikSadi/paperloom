@@ -13,16 +13,18 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.agent.access import turn_billing_mode
+from app.agent.llm import DEFAULT_MODEL, resolve_gemini_model
 from app.agent.react import MAX_STEPS
 from app.billing.errors import InsufficientCredits
 from app.billing.secrets import is_configured_secret
 from app.security.identity import require_uid
 
 # Google list prices, micro-USD per 1M tokens: (input, output).
-# gemini-2.5-flash $0.30 / $2.50, gemini-2.5-pro $1.25 / $10.00.
+# gemini-3.8-flash $0.75 / $3.75 through 2026-12-31 (then $1.50 / $7.50).
+# gemini-4-hydrogen $1.50 / $7.50. VERTEX_LOCATION=global.
 DEFAULT_TOKEN_PRICES: dict[str, tuple[int, int]] = {
-    "gemini-2.5-flash": (300_000, 2_500_000),
-    "gemini-2.5-pro": (1_250_000, 10_000_000),
+    "gemini-3.8-flash": (750_000, 3_750_000),
+    "gemini-4-hydrogen": (1_500_000, 7_500_000),
 }
 INPUT_TOKENS_PER_STEP = 4_096
 MAX_GRANT_MICROUSD = 2_000_000_000
@@ -72,7 +74,8 @@ def token_cost_microusd(
     prices: dict[str, tuple[int, int]] | None = None,
 ) -> int:
     table = prices or DEFAULT_TOKEN_PRICES
-    pair = table.get(model) or table.get("gemini-2.5-flash") or (0, 0)
+    resolved = resolve_gemini_model(model) if model else DEFAULT_MODEL
+    pair = table.get(resolved) or table.get(model) or table.get(DEFAULT_MODEL) or (0, 0)
     return tokens_microusd(input_tokens, pair[0], margin_pct) + tokens_microusd(
         output_tokens, pair[1], margin_pct
     )

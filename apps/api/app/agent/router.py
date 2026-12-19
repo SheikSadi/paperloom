@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from app.adapters.base import AdapterNotReady
 from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
+from app.settings.defaults import resolve_model, resolve_provider
 from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
@@ -143,8 +144,12 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     paper = await services.store.get_paper(body.paper_id)
     if paper is None:
         raise HTTPException(status_code=404, detail="Paper not found.")
-    provider_name = (await services.vault.get("llm.provider") or "openai").strip().lower()
-    requested_model = (await services.vault.get("llm.model") or services.settings.default_model).strip()
+    provider_name = resolve_provider(await services.vault.get("llm.provider"), services.settings.storage)
+    requested_model = resolve_model(
+        await services.vault.get("llm.model"),
+        provider=provider_name,
+        settings=services.settings,
+    )
     base_url = (await services.vault.get("llm.base_url") or services.settings.default_base_url).strip()
     resolved_model = requested_model
     reservation_id: str | None = None
@@ -199,15 +204,20 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                 )
             )
         history = await services.store.list_messages(thread_id)
-        await services.store.add_message(
-            MessageRecord(
-                id=new_id("m"),
-                thread_id=thread_id,
-                role="user",
-                content=body.message,
-                created_at=utcnow_iso(),
+        # A failed turn can leave the same user line at the end of the thread.
+        # Reloading or retrying must not persist that line a second time.
+        if history and history[-1].role == "user" and history[-1].content == body.message:
+            history = history[:-1]
+        else:
+            await services.store.add_message(
+                MessageRecord(
+                    id=new_id("m"),
+                    thread_id=thread_id,
+                    role="user",
+                    content=body.message,
+                    created_at=utcnow_iso(),
+                )
             )
-        )
         try:
             provider, model, client, exa_key, x_token = await _llm_client(
                 services,
@@ -228,6 +238,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         input_tokens = 0
         output_tokens = 0
         failed = False
+        error_text = ""
         async for event, data in iter_react_events(
             store=services.store,
             paper=paper,
@@ -260,11 +271,14 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                 citations = list(data.get("pages") or [])
             elif event == "error":
                 failed = True
+                error_text = str(data.get("message") or "The assistant stopped.")
             yield sse(event, data)
 
         content = "".join(parts).strip()
         trace = _merge_trace(trace_events)
         message_id = None
+        if not content and not trace and failed:
+            content = error_text or "The assistant stopped."
         if content or trace:
             message_id = new_id("m")
             await services.store.add_message(

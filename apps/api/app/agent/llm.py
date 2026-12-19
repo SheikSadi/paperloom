@@ -1,9 +1,12 @@
 """Managed Gemini for the hosted desk.
 
-``gemini-2.5-flash`` is the default. ``gemini-2.5-pro`` is the other selectable
+``gemini-3.8-flash`` is the default. ``gemini-4-hydrogen`` is the other selectable
 model. The client is Vertex AI via ``google-genai``, constructed only when a
 hosted turn asks for Gemini. Token counts come from ``usage_metadata`` and are
 returned unchanged so the chat route can write them to ``usage_events``.
+
+Vertex is called at ``VERTEX_LOCATION`` (default ``global``). Cloud Run, KMS,
+GCS, and Firestore keep ``GCP_REGION``.
 
 Bring-your-own OpenAI-compatible endpoints stay on the SSRF-pinned client in
 ``app.security.http`` and do not go through this module.
@@ -14,8 +17,15 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
-DEFAULT_MODEL = "gemini-2.5-flash"
-ALLOWED_MODELS = (DEFAULT_MODEL, "gemini-2.5-pro")
+DEFAULT_MODEL = "gemini-3.8-flash"
+PRO_MODEL = "gemini-4-hydrogen"
+ALLOWED_MODELS = (DEFAULT_MODEL, PRO_MODEL)
+LEGACY_MODELS = {
+    "gemini-2.5-flash": DEFAULT_MODEL,
+    "gemini-3-flash-preview": DEFAULT_MODEL,
+    "gemini-2.5-pro": PRO_MODEL,
+    "gemini-3.1-pro-preview": PRO_MODEL,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +45,15 @@ def resolve_gemini_model(model: str | None) -> str:
     candidate = (model or "").strip()
     if candidate in ALLOWED_MODELS:
         return candidate
+    mapped = LEGACY_MODELS.get(candidate)
+    if mapped:
+        return mapped
     return DEFAULT_MODEL
+
+
+def vertex_location_of(settings: Any) -> str:
+    location = str(getattr(settings, "vertex_location", "") or "").strip()
+    return location or "global"
 
 
 def _function_declarations(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -275,7 +293,7 @@ class ManagedGeminiClient:
 def managed_gemini_client(settings: Any, model: str | None) -> ManagedGeminiClient:
     provider = ManagedGeminiProvider(
         project=settings.gcp_project,
-        location=settings.gcp_region,
+        location=vertex_location_of(settings),
         model=model or settings.gemini_model,
         max_output_tokens=getattr(settings, "gemini_max_output_tokens", 4096),
     )
@@ -301,7 +319,7 @@ async def smoke_managed_gemini(settings: Any, model: str | None):
 
     provider = ManagedGeminiProvider(
         project=settings.gcp_project,
-        location=settings.gcp_region,
+        location=vertex_location_of(settings),
         model=model or settings.gemini_model,
         max_output_tokens=16,
     )

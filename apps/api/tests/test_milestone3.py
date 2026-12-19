@@ -162,21 +162,21 @@ def test_paid_plans_reject_status_strings_and_typos() -> None:
                 }
                 with pytest.raises(ManagedAccessError) as pro:
                     await store.consume_managed_turn(
-                        model="gemini-2.5-pro",
+                        model="gemini-4-hydrogen",
                         email="a@example.com",
                         daily_limit=1,
                         allowlist=set(),
                     )
                 assert pro.value.status_code == 403
                 await store.consume_managed_turn(
-                    model="gemini-2.5-flash",
+                    model="gemini-3.8-flash",
                     email="a@example.com",
                     daily_limit=1,
                     allowlist=set(),
                 )
                 with pytest.raises(ManagedAccessError) as capped:
                     await store.consume_managed_turn(
-                        model="gemini-2.5-flash",
+                        model="gemini-3.8-flash",
                         email="a@example.com",
                         daily_limit=1,
                         allowlist=set(),
@@ -186,12 +186,12 @@ def test_paid_plans_reject_status_strings_and_typos() -> None:
             for plan in PAID_PLANS:
                 store.backend.docs["users/user-a"] = {"uid": "user-a", "plan": plan, "credit_balance_microusd": 0}
                 allowed = await store.consume_managed_turn(
-                    model="gemini-2.5-pro",
+                    model="gemini-4-hydrogen",
                     email="a@example.com",
                     daily_limit=1,
                     allowlist=set(),
                 )
-                assert allowed == "gemini-2.5-pro"
+                assert allowed == "gemini-4-hydrogen"
 
     asyncio.run(_run())
 
@@ -315,7 +315,7 @@ async def test_reconcile_release_and_grant_are_idempotent() -> None:
         "user-a",
         "r_once0000000001",
         80,
-        {"kind": "agent_turn", "model": "gemini-2.5-flash", "input_tokens": 10, "output_tokens": 4},
+        {"kind": "agent_turn", "model": "gemini-3.8-flash", "input_tokens": 10, "output_tokens": 4},
     )
     assert first["idempotent"] is False
     assert first["charged_microusd"] == 80
@@ -348,7 +348,7 @@ async def test_reconcile_release_and_grant_are_idempotent() -> None:
 async def test_reconcile_charges_extra_only_up_to_the_balance() -> None:
     backend, ledger = _ledger(100)
     await ledger.reserve_credits("user-a", 80, "r_extra0000000001", "turn")
-    settled = await ledger.reconcile_reservation("user-a", "r_extra0000000001", 200, {"model": "gemini-2.5-pro"})
+    settled = await ledger.reconcile_reservation("user-a", "r_extra0000000001", 200, {"model": "gemini-4-hydrogen"})
     assert settled["charged_microusd"] == 100
     assert backend.docs["users/user-a"]["credit_balance_microusd"] == 0
 
@@ -439,7 +439,7 @@ async def test_polar_webhook_replay_does_not_double_credit(tmp_path) -> None:
         settings=settings,
         store=FirestoreStore(backend),
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-flash"),
+        vault=_Vault("gemini-3.8-flash"),
         billing=ledger,
         billing_enabled=True,
     )
@@ -605,7 +605,7 @@ async def test_bd_topup_is_admin_only_and_idempotent(tmp_path, monkeypatch: pyte
         settings=settings,
         store=FirestoreStore(backend),
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-flash"),
+        vault=_Vault("gemini-3.8-flash"),
         billing=ledger,
         billing_enabled=True,
     )
@@ -713,7 +713,7 @@ async def test_chat_meters_free_quota_credits_and_refunds(tmp_path, monkeypatch:
         web_search_microusd=0,
         x_search_microusd=0,
     )
-    vault = _Vault("gemini-2.5-flash")
+    vault = _Vault("gemini-3.8-flash")
     services = Services(
         settings=settings,
         store=store,
@@ -755,7 +755,7 @@ async def test_chat_meters_free_quota_credits_and_refunds(tmp_path, monkeypatch:
             day = next(key for key in backend.docs if "/quotas/" in key)
             assert backend.docs[day]["turns"] == 1
 
-            vault.model = "gemini-2.5-pro"
+            vault.model = "gemini-4-hydrogen"
             blocked = await client.post(
                 "/api/agent/chat",
                 headers=headers,
@@ -765,7 +765,7 @@ async def test_chat_meters_free_quota_credits_and_refunds(tmp_path, monkeypatch:
             assert calls["vertex"] == 1
 
             estimate = estimate_turn_microusd(
-                "gemini-2.5-pro",
+                "gemini-4-hydrogen",
                 max_output_tokens=16,
                 margin_pct=0,
             )
@@ -790,7 +790,7 @@ async def test_chat_meters_free_quota_credits_and_refunds(tmp_path, monkeypatch:
             assert calls["vertex"] == 2
             cost = actual_turn_microusd(
                 services,
-                model="gemini-2.5-pro",
+                model="gemini-4-hydrogen",
                 input_tokens=120,
                 output_tokens=30,
                 web_calls=0,
@@ -965,7 +965,7 @@ async def test_trx_id_uniqueness_is_case_insensitive(tmp_path, monkeypatch: pyte
         settings=settings,
         store=FirestoreStore(backend),
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-flash"),
+        vault=_Vault("gemini-3.8-flash"),
         billing=ledger,
         billing_enabled=True,
     )
@@ -1010,7 +1010,7 @@ async def test_gemini_allowlist_cannot_approve_topups(tmp_path, monkeypatch: pyt
         settings=settings,
         store=FirestoreStore(backend),
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-flash"),
+        vault=_Vault("gemini-3.8-flash"),
         billing=FirestoreBillingLedger(backend),
         billing_enabled=True,
     )
@@ -1048,7 +1048,7 @@ async def test_credit_smoke_test_is_metered(tmp_path, monkeypatch: pytest.Monkey
         settings=settings,
         store=FirestoreStore(backend),
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-pro"),
+        vault=_Vault("gemini-4-hydrogen"),
         billing=FirestoreBillingLedger(backend),
         billing_enabled=True,
     )
@@ -1069,24 +1069,24 @@ async def test_credit_smoke_test_is_metered(tmp_path, monkeypatch: pytest.Monkey
             poor = await client.post(
                 "/api/settings/smoke-test",
                 headers=headers,
-                json={"provider": "gemini", "model": "gemini-2.5-pro"},
+                json={"provider": "gemini", "model": "gemini-4-hydrogen"},
             )
             assert poor.status_code == 402
             assert calls["smoke"] == 0
             assert backend.docs["users/user-a"]["credit_balance_microusd"] == 1
-            estimate = estimate_smoke_microusd("gemini-2.5-pro", margin_pct=0)
+            estimate = estimate_smoke_microusd("gemini-4-hydrogen", margin_pct=0)
             backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
             ok = await client.post(
                 "/api/settings/smoke-test",
                 headers=headers,
-                json={"provider": "gemini", "model": "gemini-2.5-pro"},
+                json={"provider": "gemini", "model": "gemini-4-hydrogen"},
             )
             assert ok.status_code == 200
             assert ok.json()["ok"] is True
             assert calls["smoke"] == 1
             cost = actual_turn_microusd(
                 services,
-                model="gemini-2.5-pro",
+                model="gemini-4-hydrogen",
                 input_tokens=10,
                 output_tokens=2,
                 web_calls=0,
@@ -1107,7 +1107,7 @@ class _FlipVault(_Vault):
             return "openai" if self.provider_reads == 1 else "gemini"
         if name == "llm.model":
             self.model_reads += 1
-            return "gpt-test" if self.model_reads == 1 else "gemini-2.5-pro"
+            return "gpt-test" if self.model_reads == 1 else "gemini-4-hydrogen"
         return await super().get(name)
 
 
@@ -1234,7 +1234,7 @@ async def test_step_two_error_reconciles_step_one_tokens(tmp_path, monkeypatch: 
         settings=settings,
         store=store,
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-flash"),
+        vault=_Vault("gemini-3.8-flash"),
         billing=FirestoreBillingLedger(backend),
         billing_enabled=True,
     )
@@ -1261,7 +1261,7 @@ async def test_step_two_error_reconciles_step_one_tokens(tmp_path, monkeypatch: 
             [PageRecord(paper.id, 1, "hello", "hello")],
             [ChunkRecord("c_chunk0000000001", paper.id, 1, 0, "hello")],
         )
-    estimate = estimate_turn_microusd("gemini-2.5-flash", max_output_tokens=16, margin_pct=0)
+    estimate = estimate_turn_microusd("gemini-3.8-flash", max_output_tokens=16, margin_pct=0)
     backend.docs["users/user-a"]["plan"] = "pro"
     backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
     app = create_app(settings)
@@ -1277,7 +1277,7 @@ async def test_step_two_error_reconciles_step_one_tokens(tmp_path, monkeypatch: 
     assert "The model request failed." in response.text
     cost = actual_turn_microusd(
         services,
-        model="gemini-2.5-flash",
+        model="gemini-3.8-flash",
         input_tokens=100,
         output_tokens=20,
         web_calls=0,
@@ -1320,7 +1320,7 @@ async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: 
         settings=settings,
         store=store,
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-flash"),
+        vault=_Vault("gemini-3.8-flash"),
         billing=FirestoreBillingLedger(backend),
         billing_enabled=True,
     )
@@ -1343,7 +1343,7 @@ async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: 
             [PageRecord(paper.id, 1, "hello", "hello")],
             [ChunkRecord("c_chunk0000000001", paper.id, 1, 0, "hello")],
         )
-        estimate = estimate_turn_microusd("gemini-2.5-flash", max_output_tokens=16, margin_pct=0)
+        estimate = estimate_turn_microusd("gemini-3.8-flash", max_output_tokens=16, margin_pct=0)
         backend.docs["users/user-a"]["plan"] = "pro"
         backend.docs["users/user-a"]["credit_balance_microusd"] = estimate
         response = await chat(ChatIn(paper_id=paper.id, message="Stream then disconnect."), services)
@@ -1359,7 +1359,7 @@ async def test_sse_disconnect_reconciles_consumed_tokens(tmp_path, monkeypatch: 
         await gen.aclose()
     cost = actual_turn_microusd(
         services,
-        model="gemini-2.5-flash",
+        model="gemini-3.8-flash",
         input_tokens=80,
         output_tokens=15,
         web_calls=0,
@@ -1426,7 +1426,7 @@ async def test_equal_timestamp_does_not_revive_a_canceled_subscription() -> None
 @pytest.mark.asyncio
 async def test_cancelled_smoke_releases_the_reservation(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     backend = MemoryFirestore()
-    estimate = estimate_smoke_microusd("gemini-2.5-pro", margin_pct=0)
+    estimate = estimate_smoke_microusd("gemini-4-hydrogen", margin_pct=0)
     backend.docs["users/user-a"] = {"uid": "user-a", "plan": "pro", "credit_balance_microusd": estimate}
     settings = Settings(
         storage="gcp",
@@ -1440,7 +1440,7 @@ async def test_cancelled_smoke_releases_the_reservation(tmp_path, monkeypatch: p
         settings=settings,
         store=FirestoreStore(backend),
         blobs=_Blobs(),
-        vault=_Vault("gemini-2.5-pro"),
+        vault=_Vault("gemini-4-hydrogen"),
         billing=FirestoreBillingLedger(backend),
         billing_enabled=True,
     )
@@ -1461,7 +1461,7 @@ async def test_cancelled_smoke_releases_the_reservation(tmp_path, monkeypatch: p
                 await client.post(
                     "/api/settings/smoke-test",
                     headers=headers,
-                    json={"provider": "gemini", "model": "gemini-2.5-pro"},
+                    json={"provider": "gemini", "model": "gemini-4-hydrogen"},
                 )
     assert backend.docs["users/user-a"]["credit_balance_microusd"] == estimate
     reservations = [data for key, data in backend.docs.items() if "/credit_reservations/" in key]

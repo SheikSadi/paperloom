@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSession } from "@/components/SessionProvider";
 import { api } from "@/lib/api";
+import { deskStorage, isHostedDesk } from "@/lib/settings-mode";
 import type { BillingSummary, SettingsView } from "@/lib/types";
 
 export function BillingPanel({ settings }: { settings: SettingsView | null }) {
+  const session = useSession();
   const [billing, setBilling] = useState<BillingSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -30,8 +33,10 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
     };
   }, []);
 
-  const local = billing?.mode === "local" || settings?.storage !== "gcp";
-  const managed = !local && settings?.provider === "gemini";
+  const storage = deskStorage(session.storage, settings?.storage);
+  const hydrated = settings != null && billing != null;
+  const local = hydrated ? billing?.mode === "local" || !isHostedDesk(storage) : !isHostedDesk(storage);
+  const managed = hydrated && !local && settings?.provider === "gemini";
 
   async function checkout(packId: string) {
     setError(null);
@@ -77,9 +82,11 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
     <section id="billing" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Billing & usage</p>
       <h2 className="mt-2 font-display text-3xl tracking-tight">
-        {local ? "This desk is self-hosted." : "Credits and plan"}
+        {!hydrated ? "Loading billing…" : local ? "This desk is self-hosted." : "Credits and plan"}
       </h2>
-      {local ? (
+      {!hydrated ? (
+        <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">Reading the plan and usage for this account.</p>
+      ) : local ? (
         <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">
           Self-hosted local mode — unlimited local usage. Nothing is sent to Polar, bKash, or Nagad.
         </p>
@@ -91,19 +98,27 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
       )}
 
       <dl className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label="Plan" value={planLabel(billing, local)} />
-        <Stat label="Credits" value={local ? "Unlimited" : `$${billing?.credit_balance_usd ?? "0.00"}`} />
+        <Stat label="Plan" value={!hydrated ? "…" : planLabel(billing, local)} />
+        <Stat
+          label="Credits"
+          value={!hydrated ? "…" : local ? "Unlimited" : `$${billing?.credit_balance_usd ?? "0.00"}`}
+        />
         <Stat
           label={billing?.mode === "allowlist" ? "Allowlist turns today" : "Free turns today"}
           value={
-            local
-              ? "Unlimited"
-              : billing?.mode === "allowlist"
-                ? `${billing.allowlist_turns_used} / ${billing.allowlist_turns_limit}`
-                : `${billing?.daily_free_turns_used ?? 0} / ${billing?.daily_free_turns_limit ?? 0}`
+            !hydrated
+              ? "…"
+              : local
+                ? "Unlimited"
+                : billing?.mode === "allowlist"
+                  ? `${billing.allowlist_turns_used} / ${billing.allowlist_turns_limit}`
+                  : `${billing?.daily_free_turns_used ?? 0} / ${billing?.daily_free_turns_limit ?? 0}`
           }
         />
-        <Stat label="Model mode" value={managed ? "Managed Gemini" : "Bring your own key"} />
+        <Stat
+          label="Model mode"
+          value={!hydrated ? "…" : managed ? "Managed Gemini" : "Bring your own key"}
+        />
       </dl>
 
       {local ? (

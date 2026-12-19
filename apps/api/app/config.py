@@ -21,6 +21,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("gcp_project", "GCP_PROJECT", "GCP_PROJECT_ID"),
     )
     gcp_region: str = "us-central1"
+    vertex_location: str = Field(
+        default="global",
+        validation_alias=AliasChoices("vertex_location", "VERTEX_LOCATION"),
+    )
     gcs_bucket: str = ""
     kms_key: str = Field(
         default="",
@@ -31,7 +35,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
     default_base_url: str = Field(default="https://api.openai.com/v1")
     default_model: str = "gpt-4o-mini"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.8-flash"
     gemini_max_output_tokens: int = 4096
     free_daily_managed_turns: int = 20
     allowlist_daily_managed_turns: int = 200
