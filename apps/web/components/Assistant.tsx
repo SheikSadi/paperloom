@@ -129,7 +129,9 @@ export function Assistant({
       );
     } catch (err) {
       if (!controller.signal.aborted) {
-        if (err instanceof ApiError && (err.status === 402 || err.status === 429 || err.status === 503)) {
+        if (err instanceof ApiError && isManagedCapCode(err.code)) {
+          setBillingBlock({ status: err.status, message: err.message, code: err.code });
+        } else if (err instanceof ApiError && (err.status === 402 || err.status === 429)) {
           setBillingBlock({ status: err.status, message: err.message, code: err.code });
         } else {
           setError(err instanceof Error ? err.message : "The assistant stopped.");
@@ -192,8 +194,12 @@ export function Assistant({
           ),
         )}
         {billingBlock ? (
-          isManagedCapCode(billingBlock.code) || billingBlock.status === 503 ? (
-            <ManagedCapNotice message={billingBlock.message} compact />
+          isManagedCapCode(billingBlock.code) ? (
+            <ManagedCapNotice
+              message={billingBlock.message}
+              compact
+              unavailable={billingBlock.code === "managed_ai_spend_unavailable"}
+            />
           ) : (
             <p className="text-sm text-clay">
               {billingBlock.status === 402 ? "Payment required. " : "Daily quota reached. "}

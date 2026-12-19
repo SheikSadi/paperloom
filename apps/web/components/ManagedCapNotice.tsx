@@ -4,9 +4,11 @@ import { BYOK_SETTINGS_HREF, LOCAL_SETUP_URL, MANAGED_CAP_MESSAGE } from "@/lib/
 export function ManagedCapNotice({
   message,
   compact = false,
+  unavailable = false,
 }: {
   message?: string | null;
   compact?: boolean;
+  unavailable?: boolean;
 }) {
   return (
     <div
@@ -17,7 +19,9 @@ export function ManagedCapNotice({
       }
       role="status"
     >
-      <p className="font-medium text-clay">Managed AI credit limit reached</p>
+      <p className="font-medium text-clay">
+        {unavailable ? "Managed AI spend unavailable" : "Managed AI credit limit reached"}
+      </p>
       <p className="mt-1">{message?.trim() || MANAGED_CAP_MESSAGE}</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <Link href={BYOK_SETTINGS_HREF} className="rounded-full bg-pine px-3 py-1.5 text-sm text-sheet">

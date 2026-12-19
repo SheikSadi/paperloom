@@ -124,9 +124,9 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
 
       {hydrated && !local ? (
         <p className="mt-4 text-sm text-muted">
-          Managed AI spend ${billing?.managed_spend_usd ?? "0.00"} of ${billing?.managed_spend_cap_usd ?? "1.00"} on
-          this account. The hosted desk hard-blocks managed Gemini at ${billing?.managed_spend_block_usd ?? "0.90"}{" "}
-          per account and across all accounts. Bring-your-own keys are not counted.
+          {billing?.managed_spend_usd == null
+            ? "Managed AI spend is unknown until the usage counter can be read."
+            : `Managed AI spend $${billing.managed_spend_usd} of $${billing?.managed_spend_cap_usd ?? "1.00"} on this account. The hosted desk hard-blocks managed Gemini at $${billing?.managed_spend_block_usd ?? "0.90"} per account and across all accounts. Bring-your-own keys are not counted.`}
         </p>
       ) : null}
       {hydrated && !local && billing?.managed_spend_blocked ? (

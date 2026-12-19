@@ -318,7 +318,11 @@ export function SettingsForm() {
               <>
                 <Row
                   label="Managed AI spend"
-                  value={`$${settings?.managed_spend_usd ?? "0.00"} / $${settings?.managed_spend_cap_usd ?? "1.00"}`}
+                  value={
+                    settings?.managed_spend_unavailable
+                      ? "Unknown"
+                      : `$${settings?.managed_spend_usd ?? "0.00"} / $${settings?.managed_spend_cap_usd ?? "1.00"}`
+                  }
                 />
                 <Row label="Hard block at" value={`$${settings?.managed_spend_block_usd ?? "0.90"}`} />
               </>
@@ -330,7 +334,11 @@ export function SettingsForm() {
           <a href="#billing" className="mt-6 inline-block text-sm text-pine">
             Billing and usage
           </a>
-          {!local && settings?.managed_spend_blocked ? (
+          {!local && settings?.managed_spend_unavailable ? (
+            <div className="mt-4">
+              <ManagedCapNotice compact unavailable message="Managed AI spend could not be verified, so managed Gemini is paused. Use your own API key in Settings, or run PaperLoom locally." />
+            </div>
+          ) : !local && settings?.managed_spend_blocked ? (
             <div className="mt-4">
               <ManagedCapNotice compact />
             </div>

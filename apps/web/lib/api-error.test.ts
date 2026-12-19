@@ -11,3 +11,9 @@ test("structured cap errors keep the machine code for the assistant prompt", () 
   assert.equal(error.status, 402);
   assert.equal(isManagedCapCode(error.code), true);
 });
+
+test("generic 503 responses are not treated as the managed cap", () => {
+  const error = new ApiError(503, "Managed Gemini is not available.");
+  assert.equal(error.status, 503);
+  assert.equal(isManagedCapCode(error.code), false);
+});

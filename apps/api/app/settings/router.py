@@ -10,7 +10,12 @@ import httpx
 from app.agent.access import authorize_managed_gemini
 from app.agent.llm import resolve_gemini_model
 from app.billing.metering import actual_turn_microusd, open_smoke_reservation
-from app.billing.spend_cap import open_managed_spend_hold, settle_managed_spend_hold, snapshot_for_settings
+from app.billing.spend_cap import (
+    open_managed_spend_hold,
+    settle_managed_spend_hold,
+    snapshot_for_settings,
+    unavailable_snapshot,
+)
 from app.factory import Services, get_services
 from app.security.identity import current_uid, require_uid
 from app.security.smoke import SmokeResult, smoke_test_llm
@@ -128,9 +133,7 @@ async def _view(services: Services) -> dict[str, object]:
             account = await services.billing.get_account_billing(current_uid.get() or "")
             view.update(snapshot_for_settings(services.settings, account.get("managed_spend")))
         except Exception:
-            view.update(snapshot_for_settings(services.settings, None))
-            view["managed_spend_blocked"] = True
-            view["managed_spend_unavailable"] = True
+            view.update(unavailable_snapshot(services.settings))
     else:
         view.update(snapshot_for_settings(services.settings, None))
     return view
@@ -219,12 +222,12 @@ async def smoke_test(
     if provider == "gemini" and services.settings.storage == "gcp":
         from app.agent.llm import smoke_managed_gemini
 
-        model = await authorize_managed_gemini(services, model)
         spend_hold_id = await open_managed_spend_hold(services, model=model, kind="managed_smoke")
         reservation_id = None
         billing_uid = require_uid()
         result = None
         try:
+            model = await authorize_managed_gemini(services, model)
             reservation_id = await open_smoke_reservation(services, model)
             result = await smoke_managed_gemini(services.settings, model)
         except Exception:

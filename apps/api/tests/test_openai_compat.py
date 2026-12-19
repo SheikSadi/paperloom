@@ -25,23 +25,42 @@ def test_local_blank_key_uses_ollama_placeholder() -> None:
 def test_local_mode_allows_ollama_loopback_and_docker_host(monkeypatch: pytest.MonkeyPatch) -> None:
     import socket
 
-    def fake_getaddrinfo(host, *_args, **_kwargs):
-        mapping = {
-            "localhost": "127.0.0.1",
-            "host.docker.internal": "172.17.0.1",
-        }
-        address = mapping.get(host)
-        if address is None:
-            raise socket.gaierror("unexpected host")
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0))]
+    def fake_getaddrinfo(host, port, *_args, **_kwargs):
+        if host == "localhost":
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            ]
+        if host == "host.docker.internal":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.17.0.1", port))]
+        raise socket.gaierror("unexpected host")
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     assert validate_base_url("http://localhost:11434/v1", allow_local=True).startswith("http://localhost:11434/v1")
     assert validate_base_url("http://127.0.0.1:11434/v1", allow_local=True).startswith("http://127.0.0.1:11434/v1")
+    assert validate_base_url("http://[::1]:11434/v1", allow_local=True).startswith("http://[::1]:11434/v1")
     assert "host.docker.internal" in validate_base_url(
         "http://host.docker.internal:11434/v1",
         allow_local=True,
     )
+
+
+def test_hosted_byok_rejects_ipv6_loopback_and_dual_stack_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
+    import socket
+
+    def fake_getaddrinfo(host, port, *_args, **_kwargs):
+        if host == "localhost":
+            return [
+                (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port)),
+            ]
+        raise socket.gaierror("unexpected host")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    with pytest.raises(SSRFError):
+        validate_base_url("http://localhost:11434/v1")
+    with pytest.raises(SSRFError):
+        validate_base_url("http://[::1]:11434/v1")
 
 
 def test_hosted_byok_still_rejects_local_and_metadata_urls() -> None:

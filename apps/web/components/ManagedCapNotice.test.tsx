@@ -13,3 +13,9 @@ test("cap-reached prompt offers BYOK and a local Ollama path", () => {
   assert.match(html, /Run PaperLoom locally/);
   assert.match(html, /#run-locally-with-ollama/);
 });
+
+test("unavailable spend uses a different heading from the cap notice", () => {
+  const html = renderToStaticMarkup(<ManagedCapNotice unavailable />);
+  assert.match(html, /Managed AI spend unavailable/);
+  assert.equal(html.includes("Managed AI credit limit reached"), false);
+});

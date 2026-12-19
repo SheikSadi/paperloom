@@ -166,11 +166,13 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     web_billable = False
     x_billable = False
     if provider_name == "gemini" and services.settings.storage == "gcp":
-        resolved_model = await authorize_managed_gemini(services, requested_model)
-        web_billable, x_billable = await platform_tools(services)
-        spend_hold_id = await open_managed_spend_hold(services, model=resolved_model, kind="managed_turn")
+        # Hold managed spend before the daily quota so a cap rejection does not
+        # burn a free turn.
+        spend_hold_id = await open_managed_spend_hold(services, model=requested_model, kind="managed_turn")
         billing_uid = require_uid()
         try:
+            resolved_model = await authorize_managed_gemini(services, requested_model)
+            web_billable, x_billable = await platform_tools(services)
             reservation_id = await open_credit_reservation(services, resolved_model)
         except Exception:
             await settle_managed_spend_hold(
@@ -179,7 +181,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                 spend_hold_id,
                 0,
                 release=True,
-                reason="credit_reservation_failed",
+                reason="managed_turn_refused",
             )
             raise
         if reservation_id:

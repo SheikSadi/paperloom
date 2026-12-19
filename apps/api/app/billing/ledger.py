@@ -22,6 +22,7 @@ from app.adapters.base import AdapterNotReady
 from app.billing.errors import BillingError, InsufficientCredits
 from app.billing.metering import MAX_GRANT_MICROUSD
 from app.billing.spend_cap import (
+    HOLD_TTL_SECONDS,
     ManagedSpendCapReached,
     ManagedSpendUnavailable,
     cap_payload,
@@ -592,11 +593,34 @@ class FirestoreBillingLedger:
         except Exception as exc:
             raise ManagedSpendUnavailable() from exc
         return {
-            "user_spent_microusd": int(user.get("managed_spend_microusd") or 0),
-            "user_reserved_microusd": int(user.get("managed_spend_reserved_microusd") or 0),
-            "global_spent_microusd": int(global_doc.get("spent_microusd") or 0),
-            "global_reserved_microusd": int(global_doc.get("reserved_microusd") or 0),
+            "user_spent_microusd": _counter(user.get("managed_spend_microusd")),
+            "user_reserved_microusd": _counter(user.get("managed_spend_reserved_microusd")),
+            "global_spent_microusd": _counter(global_doc.get("spent_microusd")),
+            "global_reserved_microusd": _counter(global_doc.get("reserved_microusd")),
         }
+
+    async def reclaim_stale_managed_spend_holds(self) -> int:
+        """Release pending holds older than the turn TTL so a crash cannot wedge the cap."""
+
+        try:
+            rows = await self.backend.list_collection("platform/managed_spend_holds")
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+        reclaimed = 0
+        now = self.clock()
+        for hold_id, data in rows:
+            if str(data.get("status") or "") != "pending":
+                continue
+            if not _hold_is_stale(data.get("created_at"), now, HOLD_TTL_SECONDS):
+                continue
+            uid = str(data.get("uid") or "")
+            try:
+                result = await self.release_managed_spend(uid, hold_id, "stale_hold")
+            except (BillingError, ManagedSpendUnavailable):
+                continue
+            if result.get("status") == "released" and not result.get("idempotent"):
+                reclaimed += 1
+        return reclaimed
 
     async def reserve_managed_spend(
         self,
@@ -617,22 +641,24 @@ class FirestoreBillingLedger:
         global_path = "platform/managed_spend"
         hold_path = f"platform/managed_spend_holds/{hold_id}"
 
+        await self.reclaim_stale_managed_spend_holds()
+
         async def op(txn: Any) -> dict[str, Any]:
             existing = await txn.get(hold_path)
             user = await txn.get(user_path) or {}
             global_doc = await txn.get(global_path) or {}
-            user_spent = int(user.get("managed_spend_microusd") or 0)
-            user_reserved = int(user.get("managed_spend_reserved_microusd") or 0)
-            global_spent = int(global_doc.get("spent_microusd") or 0)
-            global_reserved = int(global_doc.get("reserved_microusd") or 0)
+            user_spent = _counter(user.get("managed_spend_microusd"))
+            user_reserved = _counter(user.get("managed_spend_reserved_microusd"))
+            global_spent = _counter(global_doc.get("spent_microusd"))
+            global_reserved = _counter(global_doc.get("reserved_microusd"))
             if existing:
                 return {
                     "hold_id": hold_id,
-                    "amount_microusd": int(existing.get("amount_microusd") or 0),
+                    "amount_microusd": _counter(existing.get("amount_microusd")),
                     "status": str(existing.get("status") or "pending"),
                     "idempotent": True,
                 }
-            if global_spent >= block or global_spent + global_reserved >= cap:
+            if global_spent + global_reserved + amount > block:
                 raise ManagedSpendCapReached(
                     cap_payload(
                         _CapSettings(cap, block),
@@ -641,7 +667,7 @@ class FirestoreBillingLedger:
                         reserved_microusd=global_reserved,
                     )
                 )
-            if user_spent >= block or user_spent + user_reserved >= cap:
+            if user_spent + user_reserved + amount > block:
                 raise ManagedSpendCapReached(
                     cap_payload(
                         _CapSettings(cap, block),
@@ -717,11 +743,11 @@ class FirestoreBillingLedger:
             status = str(hold.get("status") or "")
             if status in {"settled", "released"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
-            reserved = int(hold.get("amount_microusd") or 0)
-            user_spent = int(user.get("managed_spend_microusd") or 0) + actual
-            user_reserved = max(0, int(user.get("managed_spend_reserved_microusd") or 0) - reserved)
-            global_spent = int(global_doc.get("spent_microusd") or 0) + actual
-            global_reserved = max(0, int(global_doc.get("reserved_microusd") or 0) - reserved)
+            reserved = _counter(hold.get("amount_microusd"))
+            user_spent = _counter(user.get("managed_spend_microusd")) + actual
+            user_reserved = max(0, _counter(user.get("managed_spend_reserved_microusd")) - reserved)
+            global_spent = _counter(global_doc.get("spent_microusd")) + actual
+            global_reserved = max(0, _counter(global_doc.get("reserved_microusd")) - reserved)
             now = _iso(self.clock)
             txn.set(
                 user_path,
@@ -777,13 +803,13 @@ class FirestoreBillingLedger:
             status = str(hold.get("status") or "")
             if status in {"settled", "released"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
-            reserved = int(hold.get("amount_microusd") or 0)
+            reserved = _counter(hold.get("amount_microusd"))
             now = _iso(self.clock)
             txn.set(
                 user_path,
                 {
                     "managed_spend_reserved_microusd": max(
-                        0, int(user.get("managed_spend_reserved_microusd") or 0) - reserved
+                        0, _counter(user.get("managed_spend_reserved_microusd")) - reserved
                     )
                 },
                 merge=True,
@@ -791,7 +817,7 @@ class FirestoreBillingLedger:
             txn.set(
                 global_path,
                 {
-                    "reserved_microusd": max(0, int(global_doc.get("reserved_microusd") or 0) - reserved),
+                    "reserved_microusd": max(0, _counter(global_doc.get("reserved_microusd")) - reserved),
                     "updated_at": now,
                 },
                 merge=True,
@@ -873,6 +899,31 @@ class _CapSettings:
         self.managed_ai_spend_cap_usd = cap_microusd / 1_000_000
         ratio = (block_microusd / cap_microusd) if cap_microusd else 0.90
         self.managed_ai_spend_block_ratio = ratio
+
+
+def _counter(value: object) -> int:
+    """Non-negative integer counter. Bools, None, and junk become 0."""
+
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        number = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0
+    return max(0, number)
+
+
+def _hold_is_stale(created_at: object, now: datetime, ttl_seconds: int) -> bool:
+    if not isinstance(created_at, str) or not created_at.strip():
+        return True
+    try:
+        stamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    return (current - stamp).total_seconds() >= max(1, int(ttl_seconds))
 
 
 def _grant_amount(amount: int) -> int:
