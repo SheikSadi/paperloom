@@ -593,10 +593,10 @@ class FirestoreBillingLedger:
         except Exception as exc:
             raise ManagedSpendUnavailable() from exc
         return {
-            "user_spent_microusd": _counter(user.get("managed_spend_microusd")),
-            "user_reserved_microusd": _counter(user.get("managed_spend_reserved_microusd")),
-            "global_spent_microusd": _counter(global_doc.get("spent_microusd")),
-            "global_reserved_microusd": _counter(global_doc.get("reserved_microusd")),
+            "user_spent_microusd": _spend_field(user, "managed_spend_microusd"),
+            "user_reserved_microusd": _spend_field(user, "managed_spend_reserved_microusd"),
+            "global_spent_microusd": _spend_field(global_doc, "spent_microusd"),
+            "global_reserved_microusd": _spend_field(global_doc, "reserved_microusd"),
         }
 
     async def reclaim_stale_managed_spend_holds(self) -> int:
@@ -615,10 +615,10 @@ class FirestoreBillingLedger:
                 continue
             uid = str(data.get("uid") or "")
             try:
-                result = await self.release_managed_spend(uid, hold_id, "stale_hold")
+                result = await self.expire_managed_spend_hold(uid, hold_id)
             except (BillingError, ManagedSpendUnavailable):
                 continue
-            if result.get("status") == "released" and not result.get("idempotent"):
+            if result.get("status") == "expired" and not result.get("idempotent"):
                 reclaimed += 1
         return reclaimed
 
@@ -647,14 +647,14 @@ class FirestoreBillingLedger:
             existing = await txn.get(hold_path)
             user = await txn.get(user_path) or {}
             global_doc = await txn.get(global_path) or {}
-            user_spent = _counter(user.get("managed_spend_microusd"))
-            user_reserved = _counter(user.get("managed_spend_reserved_microusd"))
-            global_spent = _counter(global_doc.get("spent_microusd"))
-            global_reserved = _counter(global_doc.get("reserved_microusd"))
+            user_spent = _spend_field(user, "managed_spend_microusd")
+            user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
+            global_spent = _spend_field(global_doc, "spent_microusd")
+            global_reserved = _spend_field(global_doc, "reserved_microusd")
             if existing:
                 return {
                     "hold_id": hold_id,
-                    "amount_microusd": _counter(existing.get("amount_microusd")),
+                    "amount_microusd": _spend_field(existing, "amount_microusd"),
                     "status": str(existing.get("status") or "pending"),
                     "idempotent": True,
                 }
@@ -743,11 +743,17 @@ class FirestoreBillingLedger:
             status = str(hold.get("status") or "")
             if status in {"settled", "released"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
-            reserved = _counter(hold.get("amount_microusd"))
-            user_spent = _counter(user.get("managed_spend_microusd")) + actual
-            user_reserved = max(0, _counter(user.get("managed_spend_reserved_microusd")) - reserved)
-            global_spent = _counter(global_doc.get("spent_microusd")) + actual
-            global_reserved = max(0, _counter(global_doc.get("reserved_microusd")) - reserved)
+            reserved = _spend_field(hold, "amount_microusd")
+            user_spent = _spend_field(user, "managed_spend_microusd") + actual
+            global_spent = _spend_field(global_doc, "spent_microusd") + actual
+            # Expired holds already dropped reserved during reclaim. A late
+            # settlement still records the actual Vertex cost.
+            if status == "expired":
+                user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
+                global_reserved = _spend_field(global_doc, "reserved_microusd")
+            else:
+                user_reserved = max(0, _spend_field(user, "managed_spend_reserved_microusd") - reserved)
+                global_reserved = max(0, _spend_field(global_doc, "reserved_microusd") - reserved)
             now = _iso(self.clock)
             txn.set(
                 user_path,
@@ -801,15 +807,15 @@ class FirestoreBillingLedger:
             if not hold:
                 return {"hold_id": hold_id, "status": "absent", "idempotent": True}
             status = str(hold.get("status") or "")
-            if status in {"settled", "released"}:
+            if status in {"settled", "released", "expired"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
-            reserved = _counter(hold.get("amount_microusd"))
+            reserved = _spend_field(hold, "amount_microusd")
             now = _iso(self.clock)
             txn.set(
                 user_path,
                 {
                     "managed_spend_reserved_microusd": max(
-                        0, _counter(user.get("managed_spend_reserved_microusd")) - reserved
+                        0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
                     )
                 },
                 merge=True,
@@ -817,7 +823,7 @@ class FirestoreBillingLedger:
             txn.set(
                 global_path,
                 {
-                    "reserved_microusd": max(0, _counter(global_doc.get("reserved_microusd")) - reserved),
+                    "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
                     "updated_at": now,
                 },
                 merge=True,
@@ -828,6 +834,55 @@ class FirestoreBillingLedger:
                 merge=True,
             )
             return {"hold_id": hold_id, "status": "released", "idempotent": False}
+
+        try:
+            return await self.backend.transaction(op)
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+
+    async def expire_managed_spend_hold(self, uid: str, hold_id: str) -> dict[str, Any]:
+        """Drop reserved funds for a stale hold without treating it as a finished turn."""
+
+        uid = _safe_uid(uid)
+        hold_id = _safe_key(hold_id, "spend hold id")
+        user_path = f"users/{uid}"
+        global_path = "platform/managed_spend"
+        hold_path = f"platform/managed_spend_holds/{hold_id}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            hold = await txn.get(hold_path)
+            user = await txn.get(user_path) or {}
+            global_doc = await txn.get(global_path) or {}
+            if not hold:
+                return {"hold_id": hold_id, "status": "absent", "idempotent": True}
+            status = str(hold.get("status") or "")
+            if status in {"settled", "released", "expired"}:
+                return {"hold_id": hold_id, "status": status, "idempotent": True}
+            reserved = _spend_field(hold, "amount_microusd")
+            now = _iso(self.clock)
+            txn.set(
+                user_path,
+                {
+                    "managed_spend_reserved_microusd": max(
+                        0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
+                    )
+                },
+                merge=True,
+            )
+            txn.set(
+                global_path,
+                {
+                    "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
+                    "updated_at": now,
+                },
+                merge=True,
+            )
+            txn.set(
+                hold_path,
+                {"status": "expired", "expired_at": now, "release_reason": "stale_hold"},
+                merge=True,
+            )
+            return {"hold_id": hold_id, "status": "expired", "idempotent": False}
 
         try:
             return await self.backend.transaction(op)
@@ -901,16 +956,15 @@ class _CapSettings:
         self.managed_ai_spend_block_ratio = ratio
 
 
-def _counter(value: object) -> int:
-    """Non-negative integer counter. Bools, None, and junk become 0."""
+def _spend_field(doc: dict[str, Any], field: str) -> int:
+    """Missing documents and missing fields are 0. Present junk fails closed."""
 
-    if isinstance(value, bool) or value is None:
+    if field not in doc:
         return 0
-    try:
-        number = int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0
-    return max(0, number)
+    value = doc[field]
+    if type(value) is not int or value < 0:
+        raise ManagedSpendUnavailable()
+    return value
 
 
 def _hold_is_stale(created_at: object, now: datetime, ttl_seconds: int) -> bool:
