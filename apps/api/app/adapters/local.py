@@ -893,6 +893,12 @@ class NoOpBillingLedger:
         self._topups[request_id] = doc
         return dict(doc)
 
+    async def get_topup(self, uid: str, request_id: str) -> dict | None:
+        request = self._topups.get(request_id)
+        if not request or request.get("uid") not in {uid, "local"}:
+            return None
+        return dict(request)
+
     async def approve_topup(self, uid: str, request_id: str, *, admin_email: str) -> dict:
         from app.billing.errors import BillingError
 

@@ -4,7 +4,7 @@ import logging
 import re
 
 _SECRET = re.compile(
-    r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+(?!%)\S+|xai-[A-Za-z0-9_\-]{6,}|AIza[0-9A-Za-z_\-]{20,})",
+    r"(sk-(?:proj-)?[A-Za-z0-9_\-]{6,}|Bearer\s+(?!%)\S+|xai-[A-Za-z0-9_\-]{6,}|AIza[0-9A-Za-z_\-]{20,}|re_[A-Za-z0-9_\-]{8,}|https://hooks\.slack\.com/\S+)",
     re.IGNORECASE,
 )
 _QUERY_KEY = re.compile(

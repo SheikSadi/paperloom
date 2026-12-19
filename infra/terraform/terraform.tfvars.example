@@ -42,6 +42,11 @@ bdt_per_usd                   = 120
 # Merchant numbers shown in Buy more credits. Leave empty until the wallets are live.
 bkash_merchant_number         = ""
 nagad_merchant_number         = ""
+# Optional. Empty falls back to the first admin_emails address for Resend alerts.
+admin_notify_email            = ""
+resend_from_email             = "PaperLoom <noreply@ai4pbd.com>"
+# Required for Slack Confirm & Credit. Empty rejects every Slack button approval.
+slack_admin_user_ids          = ""
 gemini_max_output_tokens      = 4096
 vertex_location               = "global"
 gemini_model                  = "gemini-3.8-flash"

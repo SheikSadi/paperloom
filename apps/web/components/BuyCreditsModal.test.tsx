@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { BuyCreditsModal, isHttpsCheckoutUrl } from "./BuyCreditsModal";
+import { BuyCreditsModal, bdTopupInstructionText, isHttpsCheckoutUrl } from "./BuyCreditsModal";
 
 test("closed buy-credits modal renders nothing", () => {
   const html = renderToStaticMarkup(<BuyCreditsModal open={false} onClose={() => undefined} />);
@@ -17,6 +17,19 @@ test("open buy-credits modal exposes a dialog and payment rails", () => {
   assert.match(html, /Bangladesh \(bKash \/ Nagad\)/);
   assert.match(html, /Paid credit balance/);
   assert.match(html, /Free managed spend/);
+});
+
+test("Bangladesh top-up copy tells buyers to use Send Money to a Personal number", () => {
+  const text = bdTopupInstructionText(600, "01700000000");
+  assert.match(text, /Send Money/);
+  assert.match(text, /Personal/);
+  assert.match(text, /600 BDT/);
+  assert.match(text, /01700000000/);
+  assert.equal(text.includes("Merchant Payment"), false);
+  assert.equal(
+    text,
+    "Use Send Money to send 600 BDT to 01700000000 (Personal), then submit your sender number and TrxID.",
+  );
 });
 
 test("checkout redirects accept only https Polar URLs", () => {

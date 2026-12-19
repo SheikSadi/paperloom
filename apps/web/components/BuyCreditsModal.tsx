@@ -236,10 +236,7 @@ export function BuyCreditsModal({
               </TabButton>
             </div>
             {merchantReady && merchant ? (
-              <p className="mt-3 text-sm leading-6">
-                Send {selected?.amount_bdt ?? "—"} BDT to <span className="font-medium">{merchant}</span>, then
-                submit the sender number and TrxID.
-              </p>
+              <p className="mt-3 text-sm leading-6">{bdTopupInstructionText(selected?.amount_bdt, merchant)}</p>
             ) : (
               <p className="mt-3 text-sm leading-6 text-clay">
                 {provider === "nagad" ? "Nagad" : "bKash"} is not configured on this desk yet. Use the other
@@ -376,6 +373,13 @@ function TopupStatus({ rows }: { rows: BillingTopup[] }) {
       ))}
     </ul>
   );
+}
+
+export function bdTopupInstructionText(
+  amountBdt: number | string | null | undefined,
+  merchant: string,
+): string {
+  return `Use Send Money to send ${amountBdt ?? "—"} BDT to ${merchant} (Personal), then submit your sender number and TrxID.`;
 }
 
 export function isHttpsCheckoutUrl(value: string): boolean {
