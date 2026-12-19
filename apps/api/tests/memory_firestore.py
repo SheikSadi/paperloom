@@ -3,6 +3,10 @@
 The production backend is ``GoogleFirestoreBackend``. These tests talk to the
 same methods the store calls, including a lock around transactions so a lease
 cannot be taken twice.
+
+Path rules match real ``google-cloud-firestore``: document operations require
+an even number of non-empty segments, and collection operations require an
+odd number. Invalid paths raise ``ValueError`` instead of silently succeeding.
 """
 
 import asyncio
@@ -10,7 +14,7 @@ import copy
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from app.adapters.gcp import cosine_similarity
+from app.adapters.gcp import cosine_similarity, require_collection_path, require_document_path
 
 
 class MemoryFirestore:
@@ -19,11 +23,13 @@ class MemoryFirestore:
         self._lock = asyncio.Lock()
 
     async def get(self, path: str) -> dict[str, Any] | None:
+        require_document_path(path)
         async with self._lock:
             data = self.docs.get(path)
             return None if data is None else copy.deepcopy(data)
 
     async def set(self, path: str, data: dict[str, Any], merge: bool = False) -> None:
+        require_document_path(path)
         async with self._lock:
             self._set(path, data, merge)
 
@@ -34,10 +40,12 @@ class MemoryFirestore:
             self.docs[path] = copy.deepcopy(data)
 
     async def delete(self, path: str) -> None:
+        require_document_path(path)
         async with self._lock:
             self.docs.pop(path, None)
 
     async def list_collection(self, path: str) -> list[tuple[str, dict[str, Any]]]:
+        require_collection_path(path)
         async with self._lock:
             return self._list(path)
 
@@ -93,10 +101,16 @@ class MemoryFirestore:
 
             class Txn:
                 async def get(self, path: str) -> dict[str, Any] | None:
+                    require_document_path(path)
                     data = backend.docs.get(path)
                     return None if data is None else copy.deepcopy(data)
 
                 def set(self, path: str, data: dict[str, Any], merge: bool = True) -> None:
+                    require_document_path(path)
                     backend._set(path, data, merge)
+
+                def delete(self, path: str) -> None:
+                    require_document_path(path)
+                    backend.docs.pop(path, None)
 
             return await callback(Txn())

@@ -107,6 +107,50 @@ def test_default_cap_is_one_dollar_blocked_at_ninety_cents() -> None:
 
 
 @pytest.mark.asyncio
+async def test_zero_spend_managed_chat_is_allowed(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A $0.00 managed turn must reserve a hold. Invalid Firestore paths used to 503 here."""
+
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    settings = _settings(tmp_path)
+    vault = _Vault("gemini-3.8-flash")
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=vault,
+        billing=ledger,
+        billing_enabled=True,
+    )
+    calls = {"vertex": 0}
+    _install_gemini(monkeypatch, calls)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user("user-a"):
+        paper = await _seed_paper(store, "p_aaaaaaaaaaaaaaa0")
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/agent/chat",
+                headers=headers,
+                json={"paper_id": paper.id, "message": "What is on the page?"},
+            )
+            assert response.status_code == 200
+            assert calls["vertex"] == 1
+            holds = [path for path in backend.docs if path.startswith("platform/managed_spend/holds/")]
+            assert holds
+            assert all(backend.docs[path]["status"] == "settled" for path in holds)
+            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) > 0
+            assert int(backend.docs["platform/managed_spend"].get("reserved_microusd") or 0) == 0
+
+
+@pytest.mark.asyncio
 async def test_spend_under_ninety_percent_is_allowed(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     backend = MemoryFirestore()
     store = FirestoreStore(backend)
@@ -424,7 +468,94 @@ async def test_corrupt_spend_counters_fail_closed_without_overwrite(corrupt: obj
         )
     assert backend.docs["users/user-a"] == original_user
     assert backend.docs["platform/managed_spend"] == original_global
-    assert "platform/managed_spend_holds/s_corruptcounter001" not in backend.docs
+    assert "platform/managed_spend/holds/s_corruptcounter001" not in backend.docs
+
+
+@pytest.mark.asyncio
+async def test_managed_spend_hold_lifecycle_uses_valid_firestore_paths() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.billing.spend_cap import ManagedSpendCapReached
+
+    backend = MemoryFirestore()
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    reserved = await ledger.reserve_managed_spend(
+        "user-a",
+        40_000,
+        "s_lifecycle0000001",
+        "managed_turn",
+        cap_microusd=1_000_000,
+        block_microusd=900_000,
+    )
+    assert reserved["status"] == "pending"
+    hold_path = "platform/managed_spend/holds/s_lifecycle0000001"
+    assert backend.docs[hold_path]["status"] == "pending"
+    listed = await backend.list_collection("platform/managed_spend/holds")
+    assert [doc_id for doc_id, _data in listed] == ["s_lifecycle0000001"]
+
+    settled = await ledger.reconcile_managed_spend("user-a", "s_lifecycle0000001", 12_000)
+    assert settled["status"] == "settled"
+    assert backend.docs[hold_path]["status"] == "settled"
+    assert backend.docs["platform/managed_spend"]["spent_microusd"] == 12_000
+    assert backend.docs["platform/managed_spend"]["reserved_microusd"] == 0
+
+    reserved = await ledger.reserve_managed_spend(
+        "user-a",
+        20_000,
+        "s_lifecycle0000002",
+        "managed_turn",
+        cap_microusd=1_000_000,
+        block_microusd=900_000,
+    )
+    assert reserved["status"] == "pending"
+    released = await ledger.release_managed_spend("user-a", "s_lifecycle0000002", "cancelled")
+    assert released["status"] == "released"
+    assert backend.docs["platform/managed_spend/holds/s_lifecycle0000002"]["status"] == "released"
+    assert backend.docs["platform/managed_spend"]["reserved_microusd"] == 0
+    assert backend.docs["platform/managed_spend"]["spent_microusd"] == 12_000
+
+    reserved = await ledger.reserve_managed_spend(
+        "user-a",
+        15_000,
+        "s_lifecycle0000003",
+        "managed_turn",
+        cap_microusd=1_000_000,
+        block_microusd=900_000,
+    )
+    assert reserved["status"] == "pending"
+    expired = await ledger.expire_managed_spend_hold("user-a", "s_lifecycle0000003")
+    assert expired["status"] == "expired"
+    assert backend.docs["platform/managed_spend/holds/s_lifecycle0000003"]["status"] == "expired"
+    assert backend.docs["platform/managed_spend"]["reserved_microusd"] == 0
+
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=20)).replace(microsecond=0).isoformat()
+    backend.docs["users/user-a"]["managed_spend_reserved_microusd"] = 25_000
+    backend.docs["platform/managed_spend"]["reserved_microusd"] = 25_000
+    backend.docs["platform/managed_spend/holds/s_lifecycle0000004"] = {
+        "id": "s_lifecycle0000004",
+        "uid": "user-a",
+        "amount_microusd": 25_000,
+        "status": "pending",
+        "created_at": stale,
+    }
+    reclaimed = await ledger.reclaim_stale_managed_spend_holds()
+    assert reclaimed == 1
+    assert backend.docs["platform/managed_spend/holds/s_lifecycle0000004"]["status"] == "expired"
+    assert backend.docs["platform/managed_spend"]["reserved_microusd"] == 0
+
+    backend.docs["users/user-a"]["managed_spend_microusd"] = 900_000
+    backend.docs["platform/managed_spend"]["spent_microusd"] = 900_000
+    with pytest.raises(ManagedSpendCapReached) as blocked:
+        await ledger.reserve_managed_spend(
+            "user-a",
+            10_000,
+            "s_lifecycle0000005",
+            "managed_turn",
+            cap_microusd=1_000_000,
+            block_microusd=900_000,
+        )
+    assert blocked.value.status_code == 402
+    assert blocked.value.payload["code"] == "managed_ai_credit_limit"
 
 
 @pytest.mark.asyncio
@@ -457,7 +588,7 @@ async def test_stale_pending_hold_is_reclaimed_and_unwedges_the_cap() -> None:
         "managed_spend_reserved_microusd": 900_000,
     }
     backend.docs["platform/managed_spend"] = {"spent_microusd": 0, "reserved_microusd": 900_000}
-    backend.docs["platform/managed_spend_holds/s_stalehold0000001"] = {
+    backend.docs["platform/managed_spend/holds/s_stalehold0000001"] = {
         "id": "s_stalehold0000001",
         "uid": "user-a",
         "amount_microusd": 900_000,
@@ -473,7 +604,7 @@ async def test_stale_pending_hold_is_reclaimed_and_unwedges_the_cap() -> None:
         block_microusd=900_000,
     )
     assert reserved["status"] == "pending"
-    assert backend.docs["platform/managed_spend_holds/s_stalehold0000001"]["status"] == "expired"
+    assert backend.docs["platform/managed_spend/holds/s_stalehold0000001"]["status"] == "expired"
     assert backend.docs["platform/managed_spend"]["reserved_microusd"] == 50_000
 
 
@@ -503,7 +634,7 @@ async def test_late_settlement_after_stale_reclaim_records_actual_cost() -> None
     assert backend.docs["platform/managed_spend"]["spent_microusd"] == 12_345
     assert backend.docs["users/user-a"]["managed_spend_reserved_microusd"] == 0
     assert backend.docs["platform/managed_spend"]["reserved_microusd"] == 0
-    assert backend.docs["platform/managed_spend_holds/s_latesettle000001"]["status"] == "settled"
+    assert backend.docs["platform/managed_spend/holds/s_latesettle000001"]["status"] == "settled"
 
     again = await ledger.reconcile_managed_spend("user-a", "s_latesettle000001", 99_999)
     assert again["status"] == "settled"

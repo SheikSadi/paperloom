@@ -17,7 +17,7 @@ Layout:
   users/{uid}/cache/{digest}
   billing_webhook_events/{idempotency_key}
   platform/managed_spend
-  platform/managed_spend_holds/{hold_id}
+  platform/managed_spend/holds/{hold_id}
   papers/{paper_id}
   papers/{paper_id}/pages/{n}
   papers/{paper_id}/chunks/{chunk_id}   embedding is a Firestore vector when present
@@ -388,10 +388,32 @@ class GoogleFirestoreBackend:
         return await _run(txn)
 
 
-def _document(client: Any, path: str) -> Any:
-    parts = [part for part in path.split("/") if part]
+def firestore_segments(path: str) -> list[str]:
+    """Split a Firestore path, dropping empty segments from leading or doubled slashes."""
+
+    return [part for part in path.split("/") if part]
+
+
+def require_document_path(path: str) -> list[str]:
+    """Documents have an even number of non-empty segments (2, 4, 6, …)."""
+
+    parts = firestore_segments(path)
     if len(parts) < 2 or len(parts) % 2 != 0:
         raise ValueError(f"Not a document path: {path}")
+    return parts
+
+
+def require_collection_path(path: str) -> list[str]:
+    """Collections have an odd number of non-empty segments (1, 3, 5, …)."""
+
+    parts = firestore_segments(path)
+    if not parts or len(parts) % 2 == 0:
+        raise ValueError(f"Not a collection path: {path}")
+    return parts
+
+
+def _document(client: Any, path: str) -> Any:
+    parts = require_document_path(path)
     ref = client.collection(parts[0]).document(parts[1])
     for index in range(2, len(parts), 2):
         ref = ref.collection(parts[index]).document(parts[index + 1])
@@ -399,9 +421,7 @@ def _document(client: Any, path: str) -> Any:
 
 
 def _collection(client: Any, path: str) -> Any:
-    parts = [part for part in path.split("/") if part]
-    if not parts or len(parts) % 2 == 0:
-        raise ValueError(f"Not a collection path: {path}")
+    parts = require_collection_path(path)
     if len(parts) == 1:
         return client.collection(parts[0])
     return _document(client, "/".join(parts[:-1])).collection(parts[-1])
