@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dedupeThreadMessages, mergeOptimisticTurn } from "./chat-messages";
+import { dedupeThreadMessages, mergeOptimisticTurn, shouldClearStreamError } from "./chat-messages";
 import type { ChatMessage } from "./types";
 
 function message(id: string, role: "user" | "assistant", content: string): ChatMessage {
@@ -25,4 +25,17 @@ test("optimistic retry does not keep a second copy of the persisted user line", 
     [message("local-user", "user", "What is attention?"), message("local-assistant", "assistant", "")],
   );
   assert.equal(merged.filter((item) => item.role === "user").length, 1);
+});
+
+test("done without an assistant error row keeps the displayed stream error", () => {
+  assert.equal(shouldClearStreamError(false, [message("m1", "user", "hello")]), false);
+  assert.equal(shouldClearStreamError(false, []), false);
+  assert.equal(
+    shouldClearStreamError(false, [
+      message("m1", "user", "hello"),
+      message("m2", "assistant", "That base URL resolves to a blocked address."),
+    ]),
+    true,
+  );
+  assert.equal(shouldClearStreamError(true, [message("m1", "user", "hello")]), true);
 });

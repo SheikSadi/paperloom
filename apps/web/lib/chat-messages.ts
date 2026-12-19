@@ -24,3 +24,10 @@ export function mergeOptimisticTurn(
 ): ChatMessage[] {
   return dedupeThreadMessages([...persisted, ...optimistic]);
 }
+
+/** Keep a stream error on screen unless the turn succeeded or the thread stored it. */
+export function shouldClearStreamError(doneOk: boolean, messages: ChatMessage[]): boolean {
+  if (doneOk) return true;
+  const last = messages[messages.length - 1];
+  return Boolean(last && last.role === "assistant" && last.content.trim());
+}

@@ -228,7 +228,17 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             holder["client"] = client
             holder["model"] = model
         except SSRFError as exc:
-            yield sse("error", {"message": str(exc)})
+            detail = str(exc)
+            await services.store.add_message(
+                MessageRecord(
+                    id=new_id("m"),
+                    thread_id=thread_id,
+                    role="assistant",
+                    content=detail,
+                    created_at=utcnow_iso(),
+                )
+            )
+            yield sse("error", {"message": detail})
             yield sse("done", {"ok": False, "thread_id": thread_id})
             return
 

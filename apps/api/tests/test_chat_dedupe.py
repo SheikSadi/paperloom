@@ -100,3 +100,39 @@ async def test_retry_reuses_an_orphaned_user_message(tmp_path) -> None:
             messages = history.json()["messages"]
             assert [item["role"] for item in messages] == ["user", "assistant"]
             assert messages[0]["content"] == "Explain the figure."
+
+
+@pytest.mark.asyncio
+async def test_ssrf_rejection_persists_the_assistant_error(tmp_path) -> None:
+    app = create_app(Settings(storage="local", data_dir=tmp_path))
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            saved = await client.put(
+                "/api/settings",
+                json={
+                    "base_url": "http://127.0.0.1/v1",
+                    "api_key": "sk-testsecretvalue12",
+                    "model": "gpt-test",
+                },
+            )
+            assert saved.status_code == 200
+            uploaded = await client.post(
+                "/api/papers/upload",
+                files={"file": ("note.pdf", _pdf(), "application/pdf")},
+            )
+            paper_id = uploaded.json()["id"]
+            response = await client.post(
+                "/api/agent/chat",
+                json={"paper_id": paper_id, "message": "hello"},
+            )
+            assert response.status_code == 200
+            assert "blocked" in response.text.lower() or "not allowed" in response.text.lower()
+
+            threads = await client.get(f"/api/papers/{paper_id}/threads")
+            thread_id = threads.json()["threads"][0]["id"]
+            history = await client.get(f"/api/threads/{thread_id}")
+            messages = history.json()["messages"]
+            assert [item["role"] for item in messages] == ["user", "assistant"]
+            assert messages[0]["content"] == "hello"
+            assert messages[1]["content"]
+            assert "blocked" in messages[1]["content"].lower() or "not allowed" in messages[1]["content"].lower()

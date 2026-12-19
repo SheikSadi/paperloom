@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CitedText } from "@/components/CitedText";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
-import { dedupeThreadMessages } from "@/lib/chat-messages";
+import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
 import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -82,6 +82,7 @@ export function Assistant({
     abortRef.current = controller;
     let nextThreadId = threadId;
     let streamFinished = false;
+    let doneOk = false;
     try {
       await streamChat(
         { paper_id: paperId, message: content, thread_id: threadId },
@@ -116,6 +117,7 @@ export function Assistant({
           } else if (event === "done" && isRecord(data) && typeof data.thread_id === "string") {
             nextThreadId = data.thread_id;
             streamFinished = true;
+            doneOk = data.ok === true;
             setThreadId(data.thread_id);
           }
         },
@@ -136,9 +138,11 @@ export function Assistant({
       if (nextThreadId && streamFinished) {
         try {
           const thread = await api<{ messages: ChatMessage[] }>(`/api/threads/${nextThreadId}`);
-          setMessages(dedupeThreadMessages(thread.messages));
-          // The persisted assistant line already carries a failed-turn error.
-          setError(null);
+          const persisted = dedupeThreadMessages(thread.messages);
+          setMessages(persisted);
+          if (shouldClearStreamError(doneOk, persisted)) {
+            setError(null);
+          }
         } catch {
           setMessages((current) => dedupeThreadMessages(current));
         }
