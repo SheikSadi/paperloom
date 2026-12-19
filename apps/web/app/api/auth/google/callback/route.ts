@@ -4,7 +4,6 @@ import {
   logOAuthFailure,
   reasonForProviderError,
   safeGoogleError,
-  safeGoogleErrorDescription,
   type AuthErrorReason,
   type OAuthFailureStage,
 } from "@/lib/oauth";
@@ -28,7 +27,7 @@ export const dynamic = "force-dynamic";
 function fail(
   stage: OAuthFailureStage,
   reason: AuthErrorReason,
-  extra?: { status?: number; error?: string; error_description?: string },
+  extra?: { status?: number; error?: string },
 ): NextResponse {
   logOAuthFailure({ stage, ...extra });
   const failure = NextResponse.redirect(authErrorRedirect(reason));
@@ -36,15 +35,12 @@ function fail(
   return failure;
 }
 
-async function googleErrorFields(response: Response): Promise<{ error?: string; error_description?: string }> {
+async function googleErrorCode(response: Response): Promise<string | undefined> {
   try {
-    const payload = (await response.json()) as { error?: unknown; error_description?: unknown };
-    return {
-      error: safeGoogleError(payload.error),
-      error_description: safeGoogleErrorDescription(payload.error_description),
-    };
+    const payload = (await response.json()) as { error?: unknown };
+    return safeGoogleError(payload.error);
   } catch {
-    return {};
+    return undefined;
   }
 }
 
@@ -60,7 +56,6 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (providerError) {
     return fail("oauth_provider_error", reasonForProviderError(providerError), {
       error: safeGoogleError(providerError) || "provider_error",
-      error_description: safeGoogleErrorDescription(request.nextUrl.searchParams.get("error_description")),
     });
   }
 
@@ -68,7 +63,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const state = request.nextUrl.searchParams.get("state") || "";
   const inspected = inspectOAuthState(request.cookies.get(OAUTH_COOKIE)?.value, state);
   if (!inspected.ok) return fail(inspected.stage, "state_mismatch");
-  if (!code) return fail("oauth_provider_error", "config_error");
+  if (!code) return fail("oauth_provider_error", "missing_code");
 
   const body = new URLSearchParams({
     code,
@@ -88,7 +83,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (!tokenResponse.ok) {
       return fail("token_exchange_failed", "token_exchange", {
         status: tokenResponse.status,
-        ...(await googleErrorFields(tokenResponse)),
+        error: await googleErrorCode(tokenResponse),
       });
     }
     const token = (await tokenResponse.json()) as { access_token?: string };
@@ -106,7 +101,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     if (!profileResponse.ok) {
       return fail("userinfo_failed", "profile_rejected", {
         status: profileResponse.status,
-        ...(await googleErrorFields(profileResponse)),
+        error: await googleErrorCode(profileResponse),
       });
     }
     profile = (await profileResponse.json()) as typeof profile;

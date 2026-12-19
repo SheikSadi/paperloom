@@ -28,7 +28,7 @@ export function HomeDeskChrome({
         text and cites the page it used.
       </p>
 
-      {authNotice ? <AuthErrorBanner reason={authNotice} onDismiss={onDismissAuthNotice} /> : null}
+      {signedOut && authNotice ? <AuthErrorBanner reason={authNotice} onDismiss={onDismissAuthNotice} /> : null}
 
       {signedOut ? (
         <div className="mt-8 flex justify-center sm:mt-10">

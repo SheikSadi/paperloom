@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server";
 import { authErrorMessage, deskFlags } from "./auth-ui";
-import { authErrorRedirect, logOAuthFailure, safeGoogleErrorDescription } from "./oauth";
-import { OAUTH_COOKIE, googleClientId, googleClientSecret, inspectOAuthState, signOAuthState } from "./session";
+import { authErrorRedirect, logOAuthFailure } from "./oauth";
+import { OAUTH_COOKIE, googleClientId, googleClientSecret, inspectOAuthState, internalAuthSecret, signOAuthState } from "./session";
+import { signUserToken } from "./jwt";
 
 const ENV_KEYS = [
   "STORAGE",
@@ -166,7 +167,8 @@ test("callback handles Google access_denied before token exchange", async () => 
     assert.equal(response.headers.get("location"), "https://research.ai4pbd.com/?auth=error&reason=access_denied");
     assert.match(logs.lines[0], /"stage":"oauth_provider_error"/);
     assert.match(logs.lines[0], /"error":"access_denied"/);
-    assert.match(logs.lines[0], /"error_description":"The user denied access"/);
+    assert.equal(logs.lines[0].includes("error_description"), false);
+    assert.equal(logs.lines[0].includes("The user denied access"), false);
   } finally {
     globalThis.fetch = originalFetch;
     logs.restore();
@@ -200,7 +202,8 @@ test("callback logs token_exchange_failed with Google error fields and trimmed s
     assert.match(logs.lines[0], /"stage":"token_exchange_failed"/);
     assert.match(logs.lines[0], /"status":400/);
     assert.match(logs.lines[0], /"error":"invalid_grant"/);
-    assert.match(logs.lines[0], /"error_description":"Bad Request"/);
+    assert.equal(logs.lines[0].includes("error_description"), false);
+    assert.equal(logs.lines[0].includes("Bad Request"), false);
     assertSafeFailure(response.headers.get("location"), logs.lines, [
       "auth-code-value",
       "client-secret",
@@ -292,6 +295,33 @@ test("callback logs network_error without leaking the thrown message", async () 
   }
 });
 
+test("callback redirects missing_code when state is valid but Google omitted the code", async () => {
+  const previous = snapshotEnv();
+  hostedEnv();
+  const logs = captureLogs();
+  try {
+    const callback = await import("../app/api/auth/google/callback/route");
+    const response = await callback.GET(callbackRequest("?state=expected-state", oauthCookie("expected-state")));
+    assert.equal(response.headers.get("location"), "https://research.ai4pbd.com/?auth=error&reason=missing_code");
+    assert.match(logs.lines[0], /"stage":"oauth_provider_error"/);
+  } finally {
+    logs.restore();
+    restoreEnv(previous);
+  }
+});
+
+test("padded INTERNAL_AUTH_SECRET still matches the API verifier vector", () => {
+  const previous = process.env.INTERNAL_AUTH_SECRET;
+  process.env.INTERNAL_AUTH_SECRET = "test-secret\n";
+  try {
+    assert.equal(internalAuthSecret(), "test-secret");
+    assert.equal(signUserToken(internalAuthSecret(), "1042", "ada@example.com", 1893455700), "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhdWQiOiJwYXBlcmxvb20tYXBpIiwiZW1haWwiOiJhZGFAZXhhbXBsZS5jb20iLCJleHAiOjE4OTM0NTYwMDAsImlhdCI6MTg5MzQ1NTcwMCwiaXNzIjoicGFwZXJsb29tLXdlYiIsInN1YiI6IjEwNDIifQ.1tEBiaecs6fTAp9KqA318SfOW61RmB7FRgmUan1E2c4");
+  } finally {
+    if (previous === undefined) delete process.env.INTERNAL_AUTH_SECRET;
+    else process.env.INTERNAL_AUTH_SECRET = previous;
+  }
+});
+
 test("callback succeeds with trimmed secrets and a verified Google profile", async () => {
   const previous = snapshotEnv();
   hostedEnv();
@@ -330,10 +360,10 @@ test("auth error copy and desk flags stay plain and mode-specific", () => {
   assert.match(authErrorMessage("token_exchange"), /could not finish/);
   assert.match(authErrorMessage("profile_rejected"), /cannot use this hosted desk/);
   assert.match(authErrorMessage("config_error"), /not configured/);
+  assert.match(authErrorMessage("missing_code"), /authorization code/);
   assert.deepEqual(deskFlags("gcp", null), { hosted: true, signedOut: true });
   assert.deepEqual(deskFlags("gcp", { uid: "1042" }), { hosted: true, signedOut: false });
   assert.deepEqual(deskFlags("local", null), { hosted: false, signedOut: false });
-  assert.equal(safeGoogleErrorDescription("token ya29.abcdefghijklmnopqrstuvwxyz"), "token [redacted]");
   const logs = captureLogs();
   try {
     logOAuthFailure({ stage: "token_exchange_failed", status: 400, error: "invalid_grant" });

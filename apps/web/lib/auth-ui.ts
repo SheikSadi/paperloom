@@ -4,6 +4,7 @@ export const AUTH_ERROR_REASONS = [
   "token_exchange",
   "profile_rejected",
   "config_error",
+  "missing_code",
 ] as const;
 
 export type AuthErrorReason = (typeof AUTH_ERROR_REASONS)[number];
@@ -24,6 +25,8 @@ export function authErrorMessage(reason: string | null | undefined): string {
       return "That Google account cannot use this hosted desk. Sign in with a verified Google account.";
     case "config_error":
       return "Google sign-in is not configured correctly on this desk. Try again later.";
+    case "missing_code":
+      return "Google did not return an authorization code. Try signing in again.";
     default:
       return "Sign-in did not complete. Try again.";
   }

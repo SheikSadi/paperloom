@@ -28,6 +28,18 @@ test("hosted signed-out first paint shows Hosted desk and a content-sized sign-i
   assert.match(html, /Recently opened/);
 });
 
+test("hosted signed-in first paint hides the auth error banner", () => {
+  const html = renderToStaticMarkup(
+    <HomeDeskChrome hosted signedOut={false} authNotice="access_denied" onDismissAuthNotice={() => undefined}>
+      <section>Recently opened</section>
+    </HomeDeskChrome>,
+  );
+  assert.match(html, /Hosted desk/);
+  assert.equal(html.includes("role=\"alert\""), false);
+  assert.equal(html.includes("Sign in with Google"), false);
+  assert.match(html, /Recently opened/);
+});
+
 test("local first paint shows Local desk and the paper form chrome", () => {
   const html = renderToStaticMarkup(
     <HomeDeskChrome hosted={false} signedOut={false} authNotice={null} onDismissAuthNotice={() => undefined}>

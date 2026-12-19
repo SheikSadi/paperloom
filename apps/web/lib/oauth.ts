@@ -15,7 +15,6 @@ export type OAuthFailureStage =
   | "config_error";
 
 const SAFE_ERROR = /^[A-Za-z0-9._-]{1,64}$/;
-const TOKENISH = /[A-Za-z0-9_\-.]{24,}/g;
 
 export function authErrorRedirect(reason: AuthErrorReason): string {
   return `${authOrigin()}/?auth=error&reason=${encodeURIComponent(reason)}`;
@@ -32,17 +31,10 @@ export function safeGoogleError(value: unknown): string | undefined {
   return text;
 }
 
-export function safeGoogleErrorDescription(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const text = value.trim().slice(0, 200).replace(TOKENISH, "[redacted]");
-  return text || undefined;
-}
-
 export function logOAuthFailure(fields: {
   stage: OAuthFailureStage;
   status?: number;
   error?: string;
-  error_description?: string;
 }): void {
   const payload: Record<string, string | number> = {
     event: "oauth_callback_failed",
@@ -50,6 +42,5 @@ export function logOAuthFailure(fields: {
   };
   if (typeof fields.status === "number") payload.status = fields.status;
   if (fields.error) payload.error = fields.error;
-  if (fields.error_description) payload.error_description = fields.error_description;
   console.error(JSON.stringify(payload));
 }

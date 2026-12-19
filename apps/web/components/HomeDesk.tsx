@@ -144,7 +144,7 @@ export function HomeDesk({ authReason = null }: { authReason?: string | null }) 
       <HomeDeskChrome
         hosted={hosted}
         signedOut={signedOut}
-        authNotice={authNotice}
+        authNotice={signedOut ? authNotice : null}
         onDismissAuthNotice={dismissAuthNotice}
       >
         <form
