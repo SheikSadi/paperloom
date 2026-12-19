@@ -27,6 +27,17 @@ VECTOR = (
 )
 
 
+def test_padded_internal_auth_secret_matches_the_web_jwt_vector(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INTERNAL_AUTH_SECRET", "test-secret\n")
+    settings = Settings(_env_file=None)
+    assert settings.internal_auth_secret == "test-secret"
+    claims = verify_user_token(settings.internal_auth_secret, VECTOR, now=1893455700)
+    assert claims.uid == "1042"
+    assert claims.email == "ada@example.com"
+    with pytest.raises(InternalAuthError):
+        verify_user_token("test-secret\n", VECTOR, now=1893455700)
+
+
 def test_sign_matches_the_web_jwt_vector() -> None:
     token = sign_user_token(
         "test-secret",

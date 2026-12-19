@@ -195,6 +195,9 @@ test("hosted URLs accept the Cloud Run env names", () => {
   process.env.API_URL = "http://localhost:8000";
   assert.equal(authOrigin(), "http://127.0.0.1:3000");
   assert.equal(apiBaseUrl(), "http://localhost:8000");
+  process.env.AUTH_URL = "https://research.ai4pbd.com/\n";
+  process.env.AUTH_ORIGIN = "https://ignored.example/\n";
+  assert.equal(authOrigin(), "https://research.ai4pbd.com");
   for (const [key, value] of Object.entries(previous)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -223,7 +226,8 @@ test("google oauth routes return 503 for the replace-me placeholder", async () =
     const started = await start.GET(new NextRequest("http://localhost/api/auth/google/start"));
     const returned = await callback.GET(new NextRequest("http://localhost/api/auth/google/callback"));
     assert.equal(started.status, 503);
-    assert.equal(returned.status, 503);
+    assert.equal(returned.status, 307);
+    assert.match(returned.headers.get("location") || "", /\/\?auth=error&reason=config_error$/);
     process.env.GOOGLE_CLIENT_ID = "client-id";
     process.env.GOOGLE_CLIENT_SECRET = "client-secret";
     process.env.INTERNAL_AUTH_SECRET = "replace-me";

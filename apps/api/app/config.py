@@ -56,6 +56,11 @@ class Settings(BaseSettings):
             raise ValueError("STORAGE must be 'local' or 'gcp'")
         return normalized
 
+    @field_validator("internal_auth_secret")
+    @classmethod
+    def _internal_auth_secret(cls, value: str) -> str:
+        return (value or "").strip()
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
