@@ -95,6 +95,18 @@ variable "managed_margin_pct" {
   default     = 25
 }
 
+variable "managed_ai_spend_cap_usd" {
+  description = "Hard ceiling on managed Vertex / Gemini spend in USD. Enforced per user and globally."
+  type        = number
+  default     = 1.00
+}
+
+variable "managed_ai_spend_block_ratio" {
+  description = "Fraction of MANAGED_AI_SPEND_CAP_USD at which managed Gemini is hard-blocked."
+  type        = number
+  default     = 0.90
+}
+
 variable "gemini_max_output_tokens" {
   description = "Hard cap on managed Gemini output tokens for a chat turn."
   type        = number

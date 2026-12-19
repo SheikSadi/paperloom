@@ -10,6 +10,8 @@ Document layout, in addition to the usage log:
   users/{uid}/topup_requests/{request_id}
   billing_webhook_events/{idempotency_key}
   topup_trx/{provider}_{trx_id}
+  platform/managed_spend
+  platform/managed_spend_holds/{hold_id}
 """
 
 from datetime import datetime, timezone
@@ -19,6 +21,12 @@ from uuid import uuid4
 from app.adapters.base import AdapterNotReady
 from app.billing.errors import BillingError, InsufficientCredits
 from app.billing.metering import MAX_GRANT_MICROUSD
+from app.billing.spend_cap import (
+    HOLD_TTL_SECONDS,
+    ManagedSpendCapReached,
+    ManagedSpendUnavailable,
+    cap_payload,
+)
 from app.clock import utcnow, utcnow_iso
 from app.models import UsageEvent, UsageSummary
 from app.security.identity import UID_PATTERN
@@ -111,10 +119,12 @@ class FirestoreBillingLedger:
         topups = await self._recent(f"users/{uid}/topup_requests")
         used = int(quota.get("turns") or 0)
         limit = self.daily_limit
+        spend = await self.get_managed_spend(uid)
         return {
             "plan": str(user.get("plan") or "free"),
             "subscription_status": str(user.get("subscription_status") or "none"),
             "credit_balance_microusd": int(user.get("credit_balance_microusd") or 0),
+            "managed_spend": spend,
             "current_period_end": user.get("current_period_end"),
             "billing_customer_id": str(user.get("billing_customer_id") or ""),
             "credit_ledger": ledger,
@@ -575,6 +585,310 @@ class FirestoreBillingLedger:
             "entry_id": entry_id,
         }
 
+    async def get_managed_spend(self, uid: str) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        try:
+            user = await self.backend.get(f"users/{uid}") or {}
+            global_doc = await self.backend.get("platform/managed_spend") or {}
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+        return {
+            "user_spent_microusd": _spend_field(user, "managed_spend_microusd"),
+            "user_reserved_microusd": _spend_field(user, "managed_spend_reserved_microusd"),
+            "global_spent_microusd": _spend_field(global_doc, "spent_microusd"),
+            "global_reserved_microusd": _spend_field(global_doc, "reserved_microusd"),
+        }
+
+    async def reclaim_stale_managed_spend_holds(self) -> int:
+        """Release pending holds older than the turn TTL so a crash cannot wedge the cap."""
+
+        try:
+            rows = await self.backend.list_collection("platform/managed_spend_holds")
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+        reclaimed = 0
+        now = self.clock()
+        for hold_id, data in rows:
+            if str(data.get("status") or "") != "pending":
+                continue
+            if not _hold_is_stale(data.get("created_at"), now, HOLD_TTL_SECONDS):
+                continue
+            uid = str(data.get("uid") or "")
+            try:
+                result = await self.expire_managed_spend_hold(uid, hold_id)
+            except (BillingError, ManagedSpendUnavailable):
+                continue
+            if result.get("status") == "expired" and not result.get("idempotent"):
+                reclaimed += 1
+        return reclaimed
+
+    async def reserve_managed_spend(
+        self,
+        uid: str,
+        amount_microusd: int,
+        hold_id: str,
+        reason: str,
+        *,
+        cap_microusd: int,
+        block_microusd: int,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        hold_id = _safe_key(hold_id, "spend hold id")
+        amount = max(1, int(amount_microusd))
+        cap = max(1, int(cap_microusd))
+        block = max(1, int(block_microusd))
+        user_path = f"users/{uid}"
+        global_path = "platform/managed_spend"
+        hold_path = f"platform/managed_spend_holds/{hold_id}"
+
+        await self.reclaim_stale_managed_spend_holds()
+
+        async def op(txn: Any) -> dict[str, Any]:
+            existing = await txn.get(hold_path)
+            user = await txn.get(user_path) or {}
+            global_doc = await txn.get(global_path) or {}
+            user_spent = _spend_field(user, "managed_spend_microusd")
+            user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
+            global_spent = _spend_field(global_doc, "spent_microusd")
+            global_reserved = _spend_field(global_doc, "reserved_microusd")
+            if existing:
+                return {
+                    "hold_id": hold_id,
+                    "amount_microusd": _spend_field(existing, "amount_microusd"),
+                    "status": str(existing.get("status") or "pending"),
+                    "idempotent": True,
+                }
+            if global_spent + global_reserved + amount > block:
+                raise ManagedSpendCapReached(
+                    cap_payload(
+                        _CapSettings(cap, block),
+                        scope="global",
+                        spent_microusd=global_spent,
+                        reserved_microusd=global_reserved,
+                    )
+                )
+            if user_spent + user_reserved + amount > block:
+                raise ManagedSpendCapReached(
+                    cap_payload(
+                        _CapSettings(cap, block),
+                        scope="user",
+                        spent_microusd=user_spent,
+                        reserved_microusd=user_reserved,
+                    )
+                )
+            now = _iso(self.clock)
+            txn.set(
+                user_path,
+                {
+                    "uid": uid,
+                    "managed_spend_microusd": user_spent,
+                    "managed_spend_reserved_microusd": user_reserved + amount,
+                },
+                merge=True,
+            )
+            txn.set(
+                global_path,
+                {
+                    "spent_microusd": global_spent,
+                    "reserved_microusd": global_reserved + amount,
+                    "updated_at": now,
+                },
+                merge=True,
+            )
+            txn.set(
+                hold_path,
+                {
+                    "id": hold_id,
+                    "uid": uid,
+                    "amount_microusd": amount,
+                    "status": "pending",
+                    "reason": reason,
+                    "created_at": now,
+                },
+                merge=False,
+            )
+            return {
+                "hold_id": hold_id,
+                "amount_microusd": amount,
+                "status": "pending",
+                "idempotent": False,
+            }
+
+        try:
+            return await self.backend.transaction(op)
+        except ManagedSpendCapReached:
+            raise
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+
+    async def reconcile_managed_spend(
+        self,
+        uid: str,
+        hold_id: str,
+        actual_cost_microusd: int,
+    ) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        hold_id = _safe_key(hold_id, "spend hold id")
+        actual = max(0, int(actual_cost_microusd))
+        user_path = f"users/{uid}"
+        global_path = "platform/managed_spend"
+        hold_path = f"platform/managed_spend_holds/{hold_id}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            hold = await txn.get(hold_path)
+            user = await txn.get(user_path) or {}
+            global_doc = await txn.get(global_path) or {}
+            if not hold:
+                return {"hold_id": hold_id, "status": "absent", "idempotent": True}
+            status = str(hold.get("status") or "")
+            if status in {"settled", "released"}:
+                return {"hold_id": hold_id, "status": status, "idempotent": True}
+            reserved = _spend_field(hold, "amount_microusd")
+            user_spent = _spend_field(user, "managed_spend_microusd") + actual
+            global_spent = _spend_field(global_doc, "spent_microusd") + actual
+            # Expired holds already dropped reserved during reclaim. A late
+            # settlement still records the actual Vertex cost.
+            if status == "expired":
+                user_reserved = _spend_field(user, "managed_spend_reserved_microusd")
+                global_reserved = _spend_field(global_doc, "reserved_microusd")
+            else:
+                user_reserved = max(0, _spend_field(user, "managed_spend_reserved_microusd") - reserved)
+                global_reserved = max(0, _spend_field(global_doc, "reserved_microusd") - reserved)
+            now = _iso(self.clock)
+            txn.set(
+                user_path,
+                {
+                    "managed_spend_microusd": user_spent,
+                    "managed_spend_reserved_microusd": user_reserved,
+                },
+                merge=True,
+            )
+            txn.set(
+                global_path,
+                {
+                    "spent_microusd": global_spent,
+                    "reserved_microusd": global_reserved,
+                    "updated_at": now,
+                },
+                merge=True,
+            )
+            txn.set(
+                hold_path,
+                {
+                    "status": "settled",
+                    "actual_cost_microusd": actual,
+                    "settled_at": now,
+                },
+                merge=True,
+            )
+            return {
+                "hold_id": hold_id,
+                "status": "settled",
+                "idempotent": False,
+                "charged_microusd": actual,
+            }
+
+        try:
+            return await self.backend.transaction(op)
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+
+    async def release_managed_spend(self, uid: str, hold_id: str, reason: str) -> dict[str, Any]:
+        uid = _safe_uid(uid)
+        hold_id = _safe_key(hold_id, "spend hold id")
+        user_path = f"users/{uid}"
+        global_path = "platform/managed_spend"
+        hold_path = f"platform/managed_spend_holds/{hold_id}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            hold = await txn.get(hold_path)
+            user = await txn.get(user_path) or {}
+            global_doc = await txn.get(global_path) or {}
+            if not hold:
+                return {"hold_id": hold_id, "status": "absent", "idempotent": True}
+            status = str(hold.get("status") or "")
+            if status in {"settled", "released", "expired"}:
+                return {"hold_id": hold_id, "status": status, "idempotent": True}
+            reserved = _spend_field(hold, "amount_microusd")
+            now = _iso(self.clock)
+            txn.set(
+                user_path,
+                {
+                    "managed_spend_reserved_microusd": max(
+                        0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
+                    )
+                },
+                merge=True,
+            )
+            txn.set(
+                global_path,
+                {
+                    "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
+                    "updated_at": now,
+                },
+                merge=True,
+            )
+            txn.set(
+                hold_path,
+                {"status": "released", "released_at": now, "release_reason": reason},
+                merge=True,
+            )
+            return {"hold_id": hold_id, "status": "released", "idempotent": False}
+
+        try:
+            return await self.backend.transaction(op)
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+
+    async def expire_managed_spend_hold(self, uid: str, hold_id: str) -> dict[str, Any]:
+        """Drop reserved funds for a stale hold without treating it as a finished turn."""
+
+        uid = _safe_uid(uid)
+        hold_id = _safe_key(hold_id, "spend hold id")
+        user_path = f"users/{uid}"
+        global_path = "platform/managed_spend"
+        hold_path = f"platform/managed_spend_holds/{hold_id}"
+
+        async def op(txn: Any) -> dict[str, Any]:
+            hold = await txn.get(hold_path)
+            user = await txn.get(user_path) or {}
+            global_doc = await txn.get(global_path) or {}
+            if not hold:
+                return {"hold_id": hold_id, "status": "absent", "idempotent": True}
+            status = str(hold.get("status") or "")
+            if status in {"settled", "released", "expired"}:
+                return {"hold_id": hold_id, "status": status, "idempotent": True}
+            reserved = _spend_field(hold, "amount_microusd")
+            now = _iso(self.clock)
+            txn.set(
+                user_path,
+                {
+                    "managed_spend_reserved_microusd": max(
+                        0, _spend_field(user, "managed_spend_reserved_microusd") - reserved
+                    )
+                },
+                merge=True,
+            )
+            txn.set(
+                global_path,
+                {
+                    "reserved_microusd": max(0, _spend_field(global_doc, "reserved_microusd") - reserved),
+                    "updated_at": now,
+                },
+                merge=True,
+            )
+            txn.set(
+                hold_path,
+                {"status": "expired", "expired_at": now, "release_reason": "stale_hold"},
+                merge=True,
+            )
+            return {"hold_id": hold_id, "status": "expired", "idempotent": False}
+
+        try:
+            return await self.backend.transaction(op)
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+
     async def _recent(self, path: str) -> list[dict[str, Any]]:
         rows = await self.backend.list_collection(path)
         rows.sort(key=lambda item: str(item[1].get("created_at") or ""), reverse=True)
@@ -631,6 +945,39 @@ def _positive_amount(amount: int) -> int:
     if value <= 0 or value > MAX_GRANT_MICROUSD:
         raise BillingError(400, "Credit amount is not valid.")
     return value
+
+
+class _CapSettings:
+    """Tiny stand-in so cap_payload can read cap fields from stored micro-USD."""
+
+    def __init__(self, cap_microusd: int, block_microusd: int) -> None:
+        self.managed_ai_spend_cap_usd = cap_microusd / 1_000_000
+        ratio = (block_microusd / cap_microusd) if cap_microusd else 0.90
+        self.managed_ai_spend_block_ratio = ratio
+
+
+def _spend_field(doc: dict[str, Any], field: str) -> int:
+    """Missing documents and missing fields are 0. Present junk fails closed."""
+
+    if field not in doc:
+        return 0
+    value = doc[field]
+    if type(value) is not int or value < 0:
+        raise ManagedSpendUnavailable()
+    return value
+
+
+def _hold_is_stale(created_at: object, now: datetime, ttl_seconds: int) -> bool:
+    if not isinstance(created_at, str) or not created_at.strip():
+        return True
+    try:
+        stamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    current = now if now.tzinfo is not None else now.replace(tzinfo=timezone.utc)
+    return (current - stamp).total_seconds() >= max(1, int(ttl_seconds))
 
 
 def _grant_amount(amount: int) -> int:

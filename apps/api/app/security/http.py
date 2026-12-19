@@ -9,7 +9,7 @@ import asyncio
 import httpcore
 import httpx
 
-from app.security.ssrf import SSRFError, resolve_pinned_ip, validate_base_url
+from app.security.ssrf import SSRFError, resolve_pinned_ip, url_is_local_target, validate_base_url
 
 
 class SSRFNetworkBackend(httpcore.AsyncNetworkBackend):
@@ -63,15 +63,28 @@ def ssrf_async_client(*, timeout: httpx.Timeout) -> httpx.AsyncClient:
     )
 
 
-async def build_openai_client(base_url: str, api_key: str):
-    """OpenAI-compatible client that cannot follow redirects or re-resolve DNS."""
+async def build_openai_client(base_url: str, api_key: str, *, allow_local: bool = False):
+    """OpenAI SDK client. Hosted BYOK stays on the SSRF-pinned transport.
 
-    safe = await asyncio.to_thread(validate_base_url, base_url)
-    http_client = ssrf_async_client(timeout=httpx.Timeout(60.0, connect=8.0))
+    ``allow_local`` is only set for ``STORAGE=local``. Loopback and RFC1918
+    URLs then use a plain client with redirects still disabled. Public URLs
+    keep DNS pinning even on a local desk. Metadata addresses stay blocked.
+    """
+
+    from app.agent.openai_compat import OpenAICompatClient
+
+    local_target = bool(allow_local) and url_is_local_target(base_url)
+    safe = await asyncio.to_thread(validate_base_url, base_url, allow_local=allow_local)
+    timeout = httpx.Timeout(60.0, connect=8.0)
+    if local_target:
+        http_client = httpx.AsyncClient(follow_redirects=False, timeout=timeout, trust_env=False)
+    else:
+        http_client = ssrf_async_client(timeout=timeout)
     try:
         from openai import AsyncOpenAI
 
-        return AsyncOpenAI(api_key=api_key, base_url=safe, http_client=http_client)
+        inner = AsyncOpenAI(api_key=api_key or "ollama", base_url=safe, http_client=http_client)
+        return OpenAICompatClient(inner)
     except Exception:
         await http_client.aclose()
         raise

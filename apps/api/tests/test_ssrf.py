@@ -33,6 +33,17 @@ def test_ssrf_validator_rejects_blocked_targets(url: str) -> None:
         validate_base_url(url)
 
 
+def test_local_storage_validator_allows_loopback_but_not_metadata() -> None:
+    assert validate_base_url("http://127.0.0.1:11434/v1", allow_local=True)
+    assert validate_base_url("http://[::1]:11434/v1", allow_local=True)
+    with pytest.raises(SSRFError):
+        validate_base_url("http://169.254.169.254/", allow_local=True)
+    with pytest.raises(SSRFError):
+        validate_base_url("http://127.0.0.1:11434/v1")
+    with pytest.raises(SSRFError):
+        validate_base_url("http://[::1]:11434/v1")
+
+
 def test_ssrf_validator_allows_public_host(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_getaddrinfo(host, *_args, **_kwargs):
         assert host == "api.openai.com"

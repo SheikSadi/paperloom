@@ -269,10 +269,16 @@ def _usage_of(response: Any) -> TokenUsage:
     meta = getattr(response, "usage_metadata", None)
     prompt = getattr(meta, "prompt_token_count", None) if meta is not None else None
     output = getattr(meta, "candidates_token_count", None) if meta is not None else None
+    thoughts = getattr(meta, "thoughts_token_count", None) if meta is not None else None
     if isinstance(meta, dict):
         prompt = meta.get("prompt_token_count", prompt)
         output = meta.get("candidates_token_count", output)
-    return TokenUsage(input_tokens=int(prompt or 0), output_tokens=int(output or 0))
+        thoughts = meta.get("thoughts_token_count", meta.get("thoughtsTokenCount", thoughts))
+    # Thinking tokens bill at the output rate and must count toward the spend cap.
+    return TokenUsage(
+        input_tokens=int(prompt or 0),
+        output_tokens=int(output or 0) + int(thoughts or 0),
+    )
 
 
 def _text_of(response: Any) -> str:

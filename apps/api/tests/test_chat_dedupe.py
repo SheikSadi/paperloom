@@ -110,7 +110,7 @@ async def test_ssrf_rejection_persists_the_assistant_error(tmp_path) -> None:
             saved = await client.put(
                 "/api/settings",
                 json={
-                    "base_url": "http://127.0.0.1/v1",
+                    "base_url": "http://169.254.169.254/v1",
                     "api_key": "sk-testsecretvalue12",
                     "model": "gpt-test",
                 },

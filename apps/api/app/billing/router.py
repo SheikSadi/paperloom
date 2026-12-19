@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.billing.catalog import load_catalog
 from app.billing.errors import BillingError
+from app.billing.spend_cap import snapshot_for_settings
 from app.billing.plans import PAID_PLANS
 from app.billing.providers.bd_mfs import validate_topup
 from app.billing.providers.polar import apply_polar_event, create_polar_checkout, verify_polar_webhook
@@ -193,6 +194,11 @@ def _public_summary(account: dict, services: Services) -> dict[str, object]:
             "output_tokens": sum(int(item.get("output_tokens") or 0) for item in events),
             "events": len(account.get("usage_events") or []),
         },
+        **(
+            snapshot_for_settings(settings, None)
+            if local
+            else snapshot_for_settings(settings, account.get("managed_spend") if isinstance(account.get("managed_spend"), dict) else None)
+        ),
     }
 
 
@@ -202,7 +208,17 @@ async def billing_summary(services: Services = Depends(get_services)) -> dict[st
     try:
         account = await services.billing.get_account_billing(uid)
     except BillingError as exc:
+        from app.billing.spend_cap import ManagedSpendUnavailable
+
+        if isinstance(exc, ManagedSpendUnavailable):
+            raise HTTPException(status_code=503, detail=exc.payload) from exc
         raise _http(exc) from exc
+    except Exception as exc:
+        if services.settings.storage == "gcp":
+            from app.billing.spend_cap import unavailable_payload
+
+            raise HTTPException(status_code=503, detail=unavailable_payload()) from exc
+        raise
     return _public_summary(account, services)
 
 

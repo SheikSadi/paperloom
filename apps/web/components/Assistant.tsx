@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CitedText } from "@/components/CitedText";
+import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
 import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
+import { isManagedCapCode } from "@/lib/managed-cap";
 import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -46,7 +48,9 @@ export function Assistant({
   const [draft, setDraft] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [billingBlock, setBillingBlock] = useState<{ status: number; message: string } | null>(null);
+  const [billingBlock, setBillingBlock] = useState<{ status: number; message: string; code: string | null } | null>(
+    null,
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -125,8 +129,10 @@ export function Assistant({
       );
     } catch (err) {
       if (!controller.signal.aborted) {
-        if (err instanceof ApiError && (err.status === 402 || err.status === 429)) {
-          setBillingBlock({ status: err.status, message: err.message });
+        if (err instanceof ApiError && isManagedCapCode(err.code)) {
+          setBillingBlock({ status: err.status, message: err.message, code: err.code });
+        } else if (err instanceof ApiError && (err.status === 402 || err.status === 429)) {
+          setBillingBlock({ status: err.status, message: err.message, code: err.code });
         } else {
           setError(err instanceof Error ? err.message : "The assistant stopped.");
         }
@@ -188,13 +194,21 @@ export function Assistant({
           ),
         )}
         {billingBlock ? (
-          <p className="text-sm text-clay">
-            {billingBlock.status === 402 ? "Payment required. " : "Daily quota reached. "}
-            {billingBlock.message}{" "}
-            <Link href="/settings#billing" className="underline">
-              Open billing
-            </Link>
-          </p>
+          isManagedCapCode(billingBlock.code) ? (
+            <ManagedCapNotice
+              message={billingBlock.message}
+              compact
+              unavailable={billingBlock.code === "managed_ai_spend_unavailable"}
+            />
+          ) : (
+            <p className="text-sm text-clay">
+              {billingBlock.status === 402 ? "Payment required. " : "Daily quota reached. "}
+              {billingBlock.message}{" "}
+              <Link href="/settings#billing" className="underline">
+                Open billing
+              </Link>
+            </p>
+          )
         ) : null}
         {error ? <p className="text-sm text-clay">{error}</p> : null}
       </div>

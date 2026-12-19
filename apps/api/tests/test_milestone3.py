@@ -825,7 +825,7 @@ async def test_chat_meters_free_quota_credits_and_refunds(tmp_path, monkeypatch:
                 async def close(self) -> None:
                     return None
 
-            async def fake_openai(_base: str, _key: str) -> Closable:
+            async def fake_openai(_base: str, _key: str, **_kwargs) -> Closable:
                 return Closable()
 
             monkeypatch.setattr("app.agent.router.build_openai_client", fake_openai)
@@ -1157,7 +1157,7 @@ async def test_mid_request_provider_flip_cannot_skip_gemini_checks(
         gemini["calls"] += 1
         raise AssertionError("managed Gemini was called without a quota check")
 
-    async def fake_openai(_base: str, _key: str):
+    async def fake_openai(_base: str, _key: str, **_kwargs):
         class Client:
             def __init__(self) -> None:
                 self.chat = SimpleNamespace(completions=completions)

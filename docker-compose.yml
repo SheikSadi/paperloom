@@ -9,6 +9,10 @@ services:
       STORAGE: local
       DATA_DIR: /app/data
       PORT: "8000"
+      # Leave blank to keep the OpenAI defaults. For Ollama on the host:
+      #   OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+      #   OPENAI_MODEL=llama3.2
+      #   OPENAI_API_KEY=   # optional; local mode uses the placeholder "ollama"
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
@@ -17,6 +21,8 @@ services:
       CORS_ORIGINS: http://localhost:3000
     ports:
       - "127.0.0.1:8000:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - paperloom-data:/app/data
     healthcheck:
