@@ -56,6 +56,8 @@ export type SettingsView = {
   managed_spend_scope?: string | null;
   global_managed_spend_usd?: string | null;
   managed_spend_unavailable?: boolean;
+  credit_balance_usd?: string | null;
+  credit_balance_microusd?: number | null;
 };
 
 export type SessionView = {
@@ -68,6 +70,7 @@ export type BillingPack = {
   label: string;
   microusd: number;
   usd: string;
+  amount_bdt?: number;
   checkout_ready: boolean;
   kind: string;
 };
@@ -130,6 +133,36 @@ export type BillingSummary = {
   global_managed_spend_microusd?: number;
   managed_spend_blocked?: boolean;
   managed_spend_scope?: string | null;
+  polar_enabled?: boolean;
+  polar_message?: string | null;
+  bkash_enabled?: boolean;
+  nagad_enabled?: boolean;
+  bkash_merchant_number?: string | null;
+  nagad_merchant_number?: string | null;
+  bdt_per_usd?: number;
+  byok_settings_path?: string;
+  local_setup_url?: string;
+};
+
+export type BillingOptions = {
+  mode: string;
+  credit_balance_microusd: number;
+  credit_balance_usd: string;
+  managed_spend_usd?: string | null;
+  managed_spend_cap_usd?: string;
+  managed_spend_block_usd?: string;
+  managed_spend_blocked?: boolean;
+  packs: BillingPack[];
+  polar_enabled?: boolean;
+  polar_message?: string | null;
+  bkash_enabled?: boolean;
+  nagad_enabled?: boolean;
+  bkash_merchant_number?: string | null;
+  nagad_merchant_number?: string | null;
+  bdt_per_usd?: number;
+  byok_settings_path?: string;
+  local_setup_url?: string;
+  topups: BillingTopup[];
 };
 
 export type SmokeResult = {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { BuyCreditsModal } from "@/components/BuyCreditsModal";
 import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { useSession } from "@/components/SessionProvider";
 import { api } from "@/lib/api";
@@ -17,6 +18,7 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
   const [amount, setAmount] = useState("120");
   const [trxId, setTrxId] = useState("");
   const [sender, setSender] = useState("");
+  const [buyOpen, setBuyOpen] = useState(false);
 
   async function load() {
     const summary = await api<BillingSummary>("/api/billing/summary");
@@ -126,7 +128,7 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
         <p className="mt-4 text-sm text-muted">
           {billing?.managed_spend_usd == null
             ? "Managed AI spend is unknown until the usage counter can be read."
-            : `Managed AI spend $${billing.managed_spend_usd} of $${billing?.managed_spend_cap_usd ?? "1.00"} on this account. The hosted desk hard-blocks managed Gemini at $${billing?.managed_spend_block_usd ?? "0.90"} per account and across all accounts. Bring-your-own keys are not counted.`}
+            : `Managed AI spend $${billing.managed_spend_usd} of $${billing?.managed_spend_cap_usd ?? "1.00"} on this account. Paid credit balance $${billing?.credit_balance_usd ?? "0.00"}. The hosted desk hard-blocks free managed Gemini at $${billing?.managed_spend_block_usd ?? "0.90"} when the paid balance is $0.00. Bring-your-own keys are not counted.`}
         </p>
       ) : null}
       {hydrated && !local && billing?.managed_spend_blocked ? (
@@ -134,6 +136,18 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
           <ManagedCapNotice />
         </div>
       ) : null}
+      {hydrated && !local ? (
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => setBuyOpen(true)}
+            className="rounded-full bg-pine px-4 py-2 text-sm text-sheet"
+          >
+            Buy more credits
+          </button>
+        </div>
+      ) : null}
+      <BuyCreditsModal open={buyOpen} onClose={() => setBuyOpen(false)} />
 
       {local ? (
         <p className="mt-4 text-sm text-muted">

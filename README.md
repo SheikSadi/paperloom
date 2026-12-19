@@ -55,7 +55,7 @@ API_URL=http://localhost:8000 pnpm dev
 - Highlight a passage and choose **Ask PaperLoom**. The quote is attached to the next message.
 - Watch the assistant call `search_paper`, `get_paper_pages`, `web_search`, and `x_search`. Click `[p. N]` to move the PDF.
 - Save an OpenAI-compatible `base_url`, `api_key`, and `model`. **Run smoke test** checks `GET /models`, then a one-token completion. On the hosted desk, private, loopback, and link-local addresses (including `169.254.169.254`) are refused before any request. Local desks may use Ollama on `localhost` or `host.docker.internal`. API keys are not logged.
-- The hosted desk caps managed Vertex / Gemini spend at `$1.00` and hard-blocks at 90% (`$0.90`), per account and across all accounts. Bring-your-own keys and `STORAGE=local` are not blocked by that ceiling.
+- The hosted desk caps free managed Vertex / Gemini spend at `$1.00` and hard-blocks at 90% (`$0.90`) when the account has `$0` paid credits, per account and across all accounts. A positive paid credit balance lifts that free-tier ceiling so later turns settle against purchased credits. Bring-your-own keys and `STORAGE=local` are not blocked by that ceiling. Buy credits from Settings with Polar.sh (card / Apple Pay) or bKash / Nagad.
 
 `web_search` uses the Exa API. `x_search` uses X API v2 recent search and caches results for six hours per paper. If a key is missing, the tool result says so in plain language.
 

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { BuyCreditsModal } from "@/components/BuyCreditsModal";
 import { CitedText } from "@/components/CitedText";
 import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
@@ -51,6 +52,7 @@ export function Assistant({
   const [billingBlock, setBillingBlock] = useState<{ status: number; message: string; code: string | null } | null>(
     null,
   );
+  const [buyOpen, setBuyOpen] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sending = useRef(false);
@@ -201,13 +203,31 @@ export function Assistant({
               unavailable={billingBlock.code === "managed_ai_spend_unavailable"}
             />
           ) : (
-            <p className="text-sm text-clay">
-              {billingBlock.status === 402 ? "Payment required. " : "Daily quota reached. "}
-              {billingBlock.message}{" "}
-              <Link href="/settings#billing" className="underline">
-                Open billing
-              </Link>
-            </p>
+            <div className="rounded-xl border border-clay/30 bg-[#f8ece7] px-3 py-3 text-sm leading-6 text-ink">
+              <p className="text-clay">
+                {billingBlock.status === 402 ? "Payment required. " : "Daily quota reached. "}
+                {billingBlock.message}
+              </p>
+              {billingBlock.status === 402 ? (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBuyOpen(true)}
+                    className="rounded-full bg-pine px-3 py-1.5 text-sm text-sheet"
+                  >
+                    Buy more credits
+                  </button>
+                  <Link href="/settings#billing" className="rounded-full border border-line bg-sheet px-3 py-1.5 text-sm">
+                    Open billing
+                  </Link>
+                </div>
+              ) : (
+                <Link href="/settings#billing" className="mt-2 inline-block underline">
+                  Open billing
+                </Link>
+              )}
+              <BuyCreditsModal open={buyOpen} onClose={() => setBuyOpen(false)} />
+            </div>
           )
         ) : null}
         {error ? <p className="text-sm text-clay">{error}</p> : null}

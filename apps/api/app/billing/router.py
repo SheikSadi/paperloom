@@ -10,11 +10,12 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from app.billing.catalog import load_catalog
+from app.billing.catalog import CatalogItem, load_catalog
 from app.billing.errors import BillingError
-from app.billing.spend_cap import snapshot_for_settings
+from app.billing.secrets import is_configured_secret
+from app.billing.spend_cap import BYOK_SETTINGS_PATH, LOCAL_SETUP_URL, snapshot_for_settings
 from app.billing.plans import PAID_PLANS
-from app.billing.providers.bd_mfs import validate_topup
+from app.billing.providers.bd_mfs import merchant_number, microusd_to_bdt, validate_topup
 from app.billing.providers.polar import apply_polar_event, create_polar_checkout, verify_polar_webhook
 from app.config import Settings
 from app.factory import Services, get_services
@@ -31,7 +32,8 @@ class CheckoutIn(BaseModel):
 
 class TopupIn(BaseModel):
     provider: str
-    amount_bdt: int
+    amount_bdt: int | None = None
+    pack_id: str | None = Field(default=None, max_length=64)
     trx_id: str
     sender: str = ""
 
@@ -166,17 +168,7 @@ def _public_summary(account: dict, services: Services) -> dict[str, object]:
         "allowlist_turns_limit": int(settings.allowlist_daily_managed_turns),
         "current_period_end": account.get("current_period_end"),
         "message": "Self-hosted local mode — unlimited local usage" if local else None,
-        "packs": [
-            {
-                "id": item.pack_id,
-                "label": item.label,
-                "microusd": item.microusd,
-                "usd": format_usd(item.microusd),
-                "checkout_ready": item.checkout_ready,
-                "kind": item.kind,
-            }
-            for item in catalog.credits()
-        ],
+        "packs": [_public_pack(item, settings) for item in catalog.credits()],
         "plans": [
             {
                 "id": item.pack_id,
@@ -197,8 +189,59 @@ def _public_summary(account: dict, services: Services) -> dict[str, object]:
         **(
             snapshot_for_settings(settings, None)
             if local
-            else snapshot_for_settings(settings, account.get("managed_spend") if isinstance(account.get("managed_spend"), dict) else None)
+            else snapshot_for_settings(settings, _spend_state(account))
         ),
+        **_payment_rails(settings, catalog),
+    }
+
+
+def _spend_state(account: dict) -> dict | None:
+    state = account.get("managed_spend") if isinstance(account.get("managed_spend"), dict) else None
+    if state is None:
+        return None
+    merged = dict(state)
+    merged["credit_balance_microusd"] = int(account.get("credit_balance_microusd") or 0)
+    return merged
+
+
+def _public_pack(item: CatalogItem, settings: Settings) -> dict[str, object]:
+    amount_bdt = 0
+    try:
+        amount_bdt = microusd_to_bdt(item.microusd, float(settings.bdt_per_usd))
+    except BillingError:
+        amount_bdt = 0
+    return {
+        "id": item.pack_id,
+        "label": item.label,
+        "microusd": item.microusd,
+        "usd": format_usd(item.microusd),
+        "amount_bdt": amount_bdt,
+        "checkout_ready": item.checkout_ready,
+        "kind": item.kind,
+    }
+
+
+def _payment_rails(settings: Settings, catalog) -> dict[str, object]:
+    polar_ready = is_configured_secret(settings.polar_access_token) and any(
+        item.checkout_ready for item in catalog.credits()
+    )
+    bkash = merchant_number(settings.bkash_merchant_number)
+    nagad = merchant_number(settings.nagad_merchant_number)
+    return {
+        "polar_enabled": polar_ready,
+        "polar_message": None
+        if polar_ready
+        else (
+            "Card checkout is not configured on this desk yet. "
+            "Use bKash or Nagad, your own API key, or run PaperLoom locally."
+        ),
+        "bkash_enabled": bool(bkash),
+        "nagad_enabled": bool(nagad),
+        "bkash_merchant_number": bkash or None,
+        "nagad_merchant_number": nagad or None,
+        "bdt_per_usd": float(settings.bdt_per_usd),
+        "byok_settings_path": BYOK_SETTINGS_PATH,
+        "local_setup_url": LOCAL_SETUP_URL,
     }
 
 
@@ -222,6 +265,33 @@ async def billing_summary(services: Services = Depends(get_services)) -> dict[st
     return _public_summary(account, services)
 
 
+@router.get("/options")
+async def billing_options(services: Services = Depends(get_services)) -> dict[str, object]:
+    """Pack catalog and payment-rail status for the Buy more credits modal."""
+
+    summary = await billing_summary(services)
+    return {
+        "mode": summary.get("mode"),
+        "credit_balance_microusd": summary.get("credit_balance_microusd"),
+        "credit_balance_usd": summary.get("credit_balance_usd"),
+        "managed_spend_usd": summary.get("managed_spend_usd"),
+        "managed_spend_cap_usd": summary.get("managed_spend_cap_usd"),
+        "managed_spend_block_usd": summary.get("managed_spend_block_usd"),
+        "managed_spend_blocked": summary.get("managed_spend_blocked"),
+        "packs": summary.get("packs"),
+        "polar_enabled": summary.get("polar_enabled"),
+        "polar_message": summary.get("polar_message"),
+        "bkash_enabled": summary.get("bkash_enabled"),
+        "nagad_enabled": summary.get("nagad_enabled"),
+        "bkash_merchant_number": summary.get("bkash_merchant_number"),
+        "nagad_merchant_number": summary.get("nagad_merchant_number"),
+        "bdt_per_usd": summary.get("bdt_per_usd"),
+        "byok_settings_path": summary.get("byok_settings_path"),
+        "local_setup_url": summary.get("local_setup_url"),
+        "topups": summary.get("topups"),
+    }
+
+
 @router.post("/checkout")
 async def billing_checkout(
     body: CheckoutIn,
@@ -234,6 +304,8 @@ async def billing_checkout(
     item = catalog.get(body.pack_id.strip())
     if item is None or item.kind not in {"credits", "subscription"}:
         raise HTTPException(status_code=400, detail="Unknown pack.")
+    if not is_configured_secret(services.settings.polar_access_token) or not item.product_id:
+        raise HTTPException(status_code=503, detail=_polar_unconfigured_payload())
     try:
         url = await create_polar_checkout(
             access_token=services.settings.polar_access_token,
@@ -243,17 +315,34 @@ async def billing_checkout(
             success_url=_success_url(services.settings),
         )
     except BillingError as exc:
+        if exc.status_code == 503:
+            raise HTTPException(status_code=503, detail=_polar_unconfigured_payload(exc.detail)) from exc
         raise _http(exc) from exc
     return {"url": url, "pack_id": item.pack_id}
+
+
+def _polar_unconfigured_payload(message: str | None = None) -> dict[str, object]:
+    return {
+        "code": "polar_unconfigured",
+        "message": message
+        or (
+            "Card checkout is not configured on this desk yet. "
+            "Use bKash or Nagad, your own API key, or run PaperLoom locally."
+        ),
+        "actions": ["buy_credits", "byok", "run_locally"],
+        "byok_settings_path": BYOK_SETTINGS_PATH,
+        "local_setup_url": LOCAL_SETUP_URL,
+    }
 
 
 @router.post("/bd-topup")
 async def bd_topup(body: TopupIn, services: Services = Depends(get_services)) -> dict[str, object]:
     uid = _uid(services)
     try:
+        amount_bdt = _topup_amount_bdt(body, services.settings)
         fields = validate_topup(
             provider=body.provider,
-            amount_bdt=body.amount_bdt,
+            amount_bdt=amount_bdt,
             trx_id=body.trx_id,
             sender=body.sender,
             bdt_per_usd=float(services.settings.bdt_per_usd),
@@ -267,7 +356,20 @@ async def bd_topup(body: TopupIn, services: Services = Depends(get_services)) ->
         "provider": created.get("provider"),
         "amount_bdt": created.get("amount_bdt"),
         "amount_microusd": created.get("amount_microusd"),
+        "amount_usd": format_usd(int(created.get("amount_microusd") or 0)),
     }
+
+
+def _topup_amount_bdt(body: TopupIn, settings: Settings) -> int:
+    pack_id = (body.pack_id or "").strip()
+    if pack_id:
+        item = load_catalog(settings.polar_product_map_json).get(pack_id)
+        if item is None or item.kind != "credits":
+            raise BillingError(400, "Unknown pack.")
+        return microusd_to_bdt(item.microusd, float(settings.bdt_per_usd))
+    if body.amount_bdt is None:
+        raise BillingError(400, "Amount must be a whole number of BDT.")
+    return int(body.amount_bdt)
 
 
 @router.post("/admin/approve-topup")

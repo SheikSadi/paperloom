@@ -107,6 +107,30 @@ variable "managed_ai_spend_block_ratio" {
   default     = 0.90
 }
 
+variable "paid_ai_global_spend_cap_usd" {
+  description = "Optional global ceiling on credit-paid managed Vertex spend in USD. 0 disables the paid ceiling."
+  type        = number
+  default     = 0
+}
+
+variable "bdt_per_usd" {
+  description = "BDT per USD used when a bKash or Nagad top-up is submitted."
+  type        = number
+  default     = 120
+}
+
+variable "bkash_merchant_number" {
+  description = "bKash merchant or personal number shown in the Buy more credits modal. Empty hides the live number."
+  type        = string
+  default     = ""
+}
+
+variable "nagad_merchant_number" {
+  description = "Nagad merchant or personal number shown in the Buy more credits modal. Empty hides the live number."
+  type        = string
+  default     = ""
+}
+
 variable "gemini_max_output_tokens" {
   description = "Hard cap on managed Gemini output tokens for a chat turn."
   type        = number

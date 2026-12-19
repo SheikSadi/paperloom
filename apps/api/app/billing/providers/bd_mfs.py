@@ -17,6 +17,17 @@ _TRX = re.compile(r"^[A-Za-z0-9]{8,32}$")
 _SENDER = re.compile(r"^(?:\+?8801|01)[3-9]\d{8}$")
 
 
+def microusd_to_bdt(amount_microusd: int, bdt_per_usd: float) -> int:
+    rate = float(bdt_per_usd)
+    if rate <= 0:
+        raise BillingError(503, "BDT_PER_USD is not configured.")
+    return max(1, int(round(int(amount_microusd) * rate / 1_000_000)))
+
+
+def merchant_number(value: str | None) -> str:
+    return (value or "").strip()
+
+
 def bdt_to_microusd(amount_bdt: int, bdt_per_usd: float) -> int:
     rate = float(bdt_per_usd)
     if rate <= 0:

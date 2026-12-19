@@ -709,6 +709,9 @@ class NoOpBillingLedger:
                 "user_reserved_microusd": 0,
                 "global_spent_microusd": 0,
                 "global_reserved_microusd": 0,
+                "paid_global_spent_microusd": 0,
+                "paid_global_reserved_microusd": 0,
+                "credit_balance_microusd": 0,
             },
         }
 
@@ -719,6 +722,9 @@ class NoOpBillingLedger:
             "user_reserved_microusd": 0,
             "global_spent_microusd": 0,
             "global_reserved_microusd": 0,
+            "paid_global_spent_microusd": 0,
+            "paid_global_reserved_microusd": 0,
+            "credit_balance_microusd": 0,
         }
 
     async def reserve_managed_spend(self, uid: str, amount_microusd: int, hold_id: str, reason: str, **_kwargs) -> dict:

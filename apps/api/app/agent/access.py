@@ -32,6 +32,9 @@ async def authorize_managed_gemini(services: object, model: str) -> str:
     settings = getattr(services, "settings", None)
     if consume is None or settings is None:
         raise HTTPException(status_code=503, detail="Managed Gemini is not available.")
+    prefer_credits = False
+    if str(getattr(settings, "storage", "") or "").strip().lower() == "gcp":
+        prefer_credits = await _prefer_paid_credits(services)
     try:
         return await consume(
             model=model,
@@ -39,6 +42,15 @@ async def authorize_managed_gemini(services: object, model: str) -> str:
             daily_limit=int(settings.free_daily_managed_turns),
             allowlist=set(settings.gemini_email_allowlist),
             allowlist_daily_limit=int(getattr(settings, "allowlist_daily_managed_turns", 200)),
+            prefer_credits=prefer_credits,
         )
     except ManagedAccessError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
+
+async def _prefer_paid_credits(services: object) -> bool:
+    """Use paid credits once the free managed spend cap is already reached."""
+
+    from app.billing.spend_cap import turn_spend_funding
+
+    return turn_spend_funding.get() == "credits"

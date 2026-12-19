@@ -826,12 +826,12 @@ async def test_sequential_hydrogen_turns_stop_at_or_under_ninety_cents(
                     json={"paper_id": paper.id, "message": "Hydrogen turn"},
                 )
                 statuses.append(response.status_code)
-                spent = int(backend.docs.get("platform/managed_spend", {}).get("spent_microusd") or 0)
-                assert spent <= 900_000
-                assert spent <= 1_000_000
                 if response.status_code == 402:
                     break
-    assert 200 in statuses
-    assert 402 in statuses
-    assert calls["vertex"] >= 1
-    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) <= 900_000
+    assert statuses == [200] * 8
+    assert 402 not in statuses
+    assert calls["vertex"] == 8
+    assert int(backend.docs["platform/managed_spend"].get("spent_microusd") or 0) == 0
+    assert int(backend.docs["platform/managed_spend"].get("paid_spent_microusd") or 0) > 900_000
+    assert int(backend.docs["users/user-a"].get("managed_spend_microusd") or 0) == 0
+    assert int(backend.docs["users/user-a"]["credit_balance_microusd"]) < 50_000_000

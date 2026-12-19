@@ -56,6 +56,10 @@ class Settings(BaseSettings):
         default=0.90,
         validation_alias=AliasChoices("managed_ai_spend_block_ratio", "MANAGED_AI_SPEND_BLOCK_RATIO"),
     )
+    paid_ai_global_spend_cap_usd: float = Field(
+        default=0.0,
+        validation_alias=AliasChoices("paid_ai_global_spend_cap_usd", "PAID_AI_GLOBAL_SPEND_CAP_USD"),
+    )
     polar_webhook_secret: str = ""
     polar_access_token: str = ""
     polar_api_base: str = "https://api.polar.sh"
@@ -64,6 +68,14 @@ class Settings(BaseSettings):
     web_search_microusd: int = 5_000
     x_search_microusd: int = 10_000
     bdt_per_usd: float = 120.0
+    bkash_merchant_number: str = Field(
+        default="",
+        validation_alias=AliasChoices("bkash_merchant_number", "BKASH_MERCHANT_NUMBER"),
+    )
+    nagad_merchant_number: str = Field(
+        default="",
+        validation_alias=AliasChoices("nagad_merchant_number", "NAGAD_MERCHANT_NUMBER"),
+    )
     public_app_url: str = "https://research.ai4pbd.com"
 
     @field_validator("storage")
@@ -113,3 +125,11 @@ class Settings(BaseSettings):
         if ratio <= 0 or ratio > 1:
             raise ValueError("MANAGED_AI_SPEND_BLOCK_RATIO must be between 0 and 1")
         return ratio
+
+    @field_validator("paid_ai_global_spend_cap_usd")
+    @classmethod
+    def _paid_spend_cap(cls, value: float) -> float:
+        amount = float(value)
+        if amount < 0 or amount > 1_000_000:
+            raise ValueError("PAID_AI_GLOBAL_SPEND_CAP_USD must be 0 or greater")
+        return amount
