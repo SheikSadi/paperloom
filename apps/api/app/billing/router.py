@@ -7,11 +7,30 @@ Every other route uses the signed-in user on the hosted desk.
 
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
+from app.billing.actions import (
+    ActionError,
+    action_signing_secret,
+    approve_pending_topup,
+    confirm_error_html,
+    confirm_form_html,
+    confirm_result_html,
+    load_topup,
+    parse_slack_payload,
+    post_slack_response,
+    slack_action_value,
+    slack_status_text,
+    slack_user,
+    topup_view,
+    verify_slack_signature,
+    verify_topup_action,
+)
 from app.billing.catalog import CatalogItem, load_catalog
 from app.billing.errors import BillingError
+from app.billing.notify import notify_new_topup
 from app.billing.secrets import is_configured_secret
 from app.billing.spend_cap import BYOK_SETTINGS_PATH, LOCAL_SETUP_URL, snapshot_for_settings
 from app.billing.plans import PAID_PLANS
@@ -336,7 +355,11 @@ def _polar_unconfigured_payload(message: str | None = None) -> dict[str, object]
 
 
 @router.post("/bd-topup")
-async def bd_topup(body: TopupIn, services: Services = Depends(get_services)) -> dict[str, object]:
+async def bd_topup(
+    body: TopupIn,
+    background_tasks: BackgroundTasks,
+    services: Services = Depends(get_services),
+) -> dict[str, object]:
     uid = _uid(services)
     try:
         amount_bdt = _topup_amount_bdt(body, services.settings)
@@ -347,9 +370,20 @@ async def bd_topup(body: TopupIn, services: Services = Depends(get_services)) ->
             sender=body.sender,
             bdt_per_usd=float(services.settings.bdt_per_usd),
         )
-        created = await services.billing.create_topup(uid, **fields)
+        created = await services.billing.create_topup(
+            uid,
+            email=(current_email.get() or "").strip(),
+            **fields,
+        )
     except BillingError as exc:
         raise _http(exc) from exc
+    background_tasks.add_task(
+        notify_new_topup,
+        services.settings,
+        uid=uid,
+        email=(current_email.get() or "").strip(),
+        request=dict(created),
+    )
     return {
         "id": created.get("id"),
         "status": created.get("status"),
@@ -370,6 +404,109 @@ def _topup_amount_bdt(body: TopupIn, settings: Settings) -> int:
     if body.amount_bdt is None:
         raise BillingError(400, "Amount must be a whole number of BDT.")
     return int(body.amount_bdt)
+
+
+def _action_http(exc: ActionError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@router.post("/slack/interact")
+async def slack_interact(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    services: Services = Depends(get_services),
+) -> JSONResponse:
+    body = await request.body()
+    if len(body) > _MAX_WEBHOOK_BYTES:
+        raise HTTPException(status_code=413, detail="Slack payload is too large.")
+    try:
+        verify_slack_signature(
+            secret=services.settings.slack_signing_secret,
+            timestamp=request.headers.get("x-slack-request-timestamp") or "",
+            signature=request.headers.get("x-slack-signature") or "",
+            body=body,
+        )
+        payload = parse_slack_payload(body)
+    except ActionError as exc:
+        raise _action_http(exc) from exc
+    user_id, username = slack_user(payload)
+    allowed = services.settings.slack_admin_user_id_allowlist
+    if allowed and user_id not in allowed:
+        return JSONResponse(
+            {
+                "response_type": "ephemeral",
+                "replace_original": False,
+                "text": "You are not allowed to approve PaperLoom top-ups.",
+            }
+        )
+    parsed = slack_action_value(payload)
+    if parsed is None:
+        return JSONResponse({"ok": True})
+    uid, request_id = parsed
+    try:
+        topup = await load_topup(services.billing, uid, request_id)
+        result = await approve_pending_topup(
+            services.billing,
+            uid,
+            request_id,
+            admin_email=f"slack:{user_id or username}",
+        )
+        refreshed = await load_topup(services.billing, uid, request_id)
+    except ActionError as exc:
+        return JSONResponse(
+            {
+                "response_type": "ephemeral",
+                "replace_original": False,
+                "text": exc.detail,
+            }
+        )
+    details = topup_view(refreshed or topup, uid=uid, email=str((refreshed or topup).get("email") or ""))
+    text = slack_status_text(
+        username=username,
+        details=details,
+        idempotent=bool(result.get("idempotent")),
+    )
+    response_url = str(payload.get("response_url") or "")
+    if response_url:
+        background_tasks.add_task(post_slack_response, response_url, text)
+    return JSONResponse({"replace_original": True, "text": text})
+
+
+async def _confirm_token(request: Request) -> str:
+    if request.method == "GET":
+        return (request.query_params.get("token") or "").strip()
+    form = await request.form()
+    return str(form.get("token") or request.query_params.get("token") or "").strip()
+
+
+@router.get("/topup/confirm")
+async def topup_confirm_get(request: Request, services: Services = Depends(get_services)) -> HTMLResponse:
+    token = (request.query_params.get("token") or "").strip()
+    try:
+        claims = verify_topup_action(action_signing_secret(services.settings), token)
+        topup = await load_topup(services.billing, claims["uid"], claims["request_id"])
+    except ActionError as exc:
+        return HTMLResponse(confirm_error_html(exc.detail), status_code=exc.status_code)
+    details = topup_view(topup, uid=claims["uid"])
+    return HTMLResponse(confirm_form_html(details, token))
+
+
+@router.post("/topup/confirm")
+async def topup_confirm_post(request: Request, services: Services = Depends(get_services)) -> HTMLResponse:
+    token = await _confirm_token(request)
+    try:
+        claims = verify_topup_action(action_signing_secret(services.settings), token)
+        result = await approve_pending_topup(
+            services.billing,
+            claims["uid"],
+            claims["request_id"],
+            admin_email="email-confirm",
+        )
+        topup = await load_topup(services.billing, claims["uid"], claims["request_id"])
+    except ActionError as exc:
+        return HTMLResponse(confirm_error_html(exc.detail), status_code=exc.status_code)
+    details = topup_view(topup, uid=claims["uid"])
+    return HTMLResponse(confirm_result_html(details, idempotent=bool(result.get("idempotent"))))
 
 
 @router.post("/admin/approve-topup")

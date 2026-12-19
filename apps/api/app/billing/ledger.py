@@ -439,6 +439,7 @@ class FirestoreBillingLedger:
         amount_microusd: int,
         sender: str,
         trx_id: str,
+        email: str = "",
     ) -> dict[str, Any]:
         uid = _safe_uid(uid)
         provider_name = provider.strip().lower()
@@ -455,6 +456,7 @@ class FirestoreBillingLedger:
             doc = {
                 "id": request_id,
                 "uid": uid,
+                "email": (email or "").strip().lower(),
                 "provider": provider_name,
                 "amount_bdt": int(amount_bdt),
                 "amount_microusd": int(amount_microusd),
@@ -468,6 +470,17 @@ class FirestoreBillingLedger:
             return doc
 
         return await self.backend.transaction(op)
+
+    async def get_topup(self, uid: str, request_id: str) -> dict[str, Any] | None:
+        uid = _safe_uid(uid)
+        request_id = _safe_key(request_id, "request id")
+        data = await self.backend.get(f"users/{uid}/topup_requests/{request_id}")
+        if not data:
+            return None
+        body = dict(data)
+        body.setdefault("id", request_id)
+        body.setdefault("uid", uid)
+        return body
 
     async def approve_topup(self, uid: str, request_id: str, *, admin_email: str) -> dict[str, Any]:
         uid = _safe_uid(uid)

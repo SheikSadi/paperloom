@@ -75,6 +75,15 @@ def test_bare_hash_and_access_token_secrets_are_redacted() -> None:
     assert "[redacted]" in spaced_scrubbed
 
 
+def test_slack_webhook_and_resend_keys_are_redacted() -> None:
+    webhook = "https://hooks.slack.com/services/T000/B000/secret-token"
+    assert "secret-token" not in scrub_text(f"posted {webhook}")
+    assert "[redacted]" in scrub_text(f"posted {webhook}")
+    key = "re_test_notify_key_123456"
+    assert key not in scrub_text(f"resend {key}")
+    assert "[redacted]" in scrub_text(f"resend {key}")
+
+
 def test_redaction_leaves_ordinary_text_alone() -> None:
     text = "The key insight is on page 5. Ask the author for a key finding, not a password."
     assert scrub_text(text) == text

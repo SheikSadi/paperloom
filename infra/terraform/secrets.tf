@@ -9,6 +9,10 @@ locals {
     polar         = "paperloom-polar-webhook-secret"
     polar_token   = "paperloom-polar-access-token"
     polar_catalog = "paperloom-polar-product-map"
+    topup_slack   = "paperloom-topup-slack-webhook-url"
+    resend        = "paperloom-resend-api-key"
+    slack_signing = "paperloom-slack-signing-secret"
+    topup_action  = "paperloom-topup-action-signing-secret"
   }
 }
 

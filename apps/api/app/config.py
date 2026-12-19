@@ -76,6 +76,34 @@ class Settings(BaseSettings):
         default="",
         validation_alias=AliasChoices("nagad_merchant_number", "NAGAD_MERCHANT_NUMBER"),
     )
+    topup_slack_webhook_url: str = Field(
+        default="",
+        validation_alias=AliasChoices("topup_slack_webhook_url", "TOPUP_SLACK_WEBHOOK_URL"),
+    )
+    resend_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices("resend_api_key", "RESEND_API_KEY"),
+    )
+    admin_notify_email: str = Field(
+        default="",
+        validation_alias=AliasChoices("admin_notify_email", "ADMIN_NOTIFY_EMAIL"),
+    )
+    resend_from_email: str = Field(
+        default="PaperLoom <noreply@ai4pbd.com>",
+        validation_alias=AliasChoices("resend_from_email", "RESEND_FROM_EMAIL"),
+    )
+    slack_signing_secret: str = Field(
+        default="",
+        validation_alias=AliasChoices("slack_signing_secret", "SLACK_SIGNING_SECRET"),
+    )
+    slack_admin_user_ids: str = Field(
+        default="",
+        validation_alias=AliasChoices("slack_admin_user_ids", "SLACK_ADMIN_USER_IDS"),
+    )
+    topup_action_signing_secret: str = Field(
+        default="",
+        validation_alias=AliasChoices("topup_action_signing_secret", "TOPUP_ACTION_SIGNING_SECRET"),
+    )
     public_app_url: str = "https://research.ai4pbd.com"
 
     @field_validator("storage")
@@ -102,6 +130,10 @@ class Settings(BaseSettings):
     @property
     def admin_email_allowlist(self) -> set[str]:
         return {item.strip().lower() for item in self.admin_emails.split(",") if item.strip()}
+
+    @property
+    def slack_admin_user_id_allowlist(self) -> set[str]:
+        return {item.strip() for item in self.slack_admin_user_ids.split(",") if item.strip()}
 
     @field_validator("managed_margin_pct")
     @classmethod

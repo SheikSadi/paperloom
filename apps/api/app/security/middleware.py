@@ -16,6 +16,8 @@ from app.security.internal_auth import InternalAuthError, verify_user_token
 _PUBLIC_PATHS = {
     "/api/billing/webhooks/polar",
     "/api/billing/polar/webhook",
+    "/api/billing/slack/interact",
+    "/api/billing/topup/confirm",
 }
 _OPEN_PATHS = {"/health", "/healthz", "/docs", "/redoc", "/openapi.json"}
 

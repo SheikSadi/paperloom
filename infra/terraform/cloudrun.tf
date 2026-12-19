@@ -130,6 +130,54 @@ resource "google_cloud_run_v2_service" "api" {
         value = var.nagad_merchant_number
       }
       env {
+        name  = "ADMIN_NOTIFY_EMAIL"
+        value = var.admin_notify_email
+      }
+      env {
+        name  = "RESEND_FROM_EMAIL"
+        value = var.resend_from_email
+      }
+      env {
+        name = "TOPUP_SLACK_WEBHOOK_URL"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["topup_slack"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "RESEND_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["resend"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name  = "SLACK_ADMIN_USER_IDS"
+        value = var.slack_admin_user_ids
+      }
+      env {
+        name = "SLACK_SIGNING_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["slack_signing"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "TOPUP_ACTION_SIGNING_SECRET"
+        value_source {
+          secret_key_ref {
+            secret  = google_secret_manager_secret.placeholders["topup_action"].secret_id
+            version = "latest"
+          }
+        }
+      }
+      env {
         name = "POLAR_WEBHOOK_SECRET"
         value_source {
           secret_key_ref {

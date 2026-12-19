@@ -131,6 +131,24 @@ variable "nagad_merchant_number" {
   default     = ""
 }
 
+variable "admin_notify_email" {
+  description = "Inbox that receives Resend alerts for a new pending bKash or Nagad top-up. Empty falls back to the first ADMIN_EMAILS address."
+  type        = string
+  default     = ""
+}
+
+variable "resend_from_email" {
+  description = "From address for Resend top-up alerts. Used only when RESEND_API_KEY is configured."
+  type        = string
+  default     = "PaperLoom <noreply@ai4pbd.com>"
+}
+
+variable "slack_admin_user_ids" {
+  description = "Comma-separated Slack user IDs allowed to tap Confirm & Credit. Empty allows any signed Slack user."
+  type        = string
+  default     = ""
+}
+
 variable "gemini_max_output_tokens" {
   description = "Hard cap on managed Gemini output tokens for a chat turn."
   type        = number
