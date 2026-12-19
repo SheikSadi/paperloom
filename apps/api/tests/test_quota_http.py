@@ -74,7 +74,7 @@ def _services(tmp_path, store: FirestoreStore, *, model: str, limit: int) -> Ser
 @pytest.mark.asyncio
 async def test_chat_returns_403_and_429_without_calling_vertex(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = FirestoreStore(MemoryFirestore())
-    services = _services(tmp_path, store, model="gemini-2.5-pro", limit=20)
+    services = _services(tmp_path, store, model="gemini-4-hydrogen", limit=20)
     called = {"vertex": False}
 
     def forbid_vertex(*_args, **_kwargs):
@@ -123,9 +123,9 @@ async def test_chat_returns_403_and_429_without_calling_vertex(tmp_path, monkeyp
                 json={"paper_id": "p_aaaaaaaaaaaaaaaa", "message": "Explain the page."},
             )
             assert pro.status_code == 403
-            assert "gemini-2.5-pro" in pro.json()["detail"]
+            assert "gemini-4-hydrogen" in pro.json()["detail"]
 
-            services.vault.model = "gemini-2.5-flash"
+            services.vault.model = "gemini-3.8-flash"
             services.settings.free_daily_managed_turns = 0
             capped = await client.post(
                 "/api/agent/chat",
@@ -137,7 +137,7 @@ async def test_chat_returns_403_and_429_without_calling_vertex(tmp_path, monkeyp
             smoke = await client.post(
                 "/api/settings/smoke-test",
                 headers=headers,
-                json={"provider": "gemini", "model": "gemini-2.5-flash"},
+                json={"provider": "gemini", "model": "gemini-3.8-flash"},
             )
             assert smoke.status_code == 429
             view = await client.get("/api/settings", headers=headers)

@@ -63,7 +63,7 @@ browser
 | `KeyVault` | SQLite settings, then `.env` / process environment |
 | `BillingLedger` | `NoOpBillingLedger` — unlimited local usage, in-memory summary for Settings |
 
-`STORAGE=gcp` uses Firestore, a shared GCS paper cache, and Cloud KMS envelope encryption. Google client libraries are imported only inside those methods, and only after the factory selects GCP. `STORAGE=local` does not import them and does not require Google sign-in. On Cloud Run the web service sends a Google identity token to the API and a short-lived HMAC user assertion (`X-PaperLoom-User-Token`) so every Firestore read is scoped to the signed-in uid. Gemini 2.5 Flash and Pro are the managed models; an OpenAI-compatible base URL still works as bring-your-own.
+`STORAGE=gcp` uses Firestore, a shared GCS paper cache, and Cloud KMS envelope encryption. Google client libraries are imported only inside those methods, and only after the factory selects GCP. `STORAGE=local` does not import them and does not require Google sign-in. On Cloud Run the web service sends a Google identity token to the API and a short-lived HMAC user assertion (`X-PaperLoom-User-Token`) so every Firestore read is scoped to the signed-in uid. Gemini 3.8 Flash and Gemini 4 Hydrogen are the managed models on Vertex AI `global`; an OpenAI-compatible base URL still works as bring-your-own.
 
 The assistant loop is stateless: each request loads the thread from the store, streams Server-Sent Events (`tool_start`, `tool_result`, `token`, `citations`, `done`, `error`), and exits. Local mode still refuses `provider=gemini`. The hosted desk calls Vertex Gemini and records `input_tokens` and `output_tokens`.
 
@@ -86,7 +86,7 @@ flowchart LR
 
 ```bash
 cd apps/api && uv run pytest
-cd apps/web && pnpm typecheck && pnpm build
+cd apps/web && pnpm test && pnpm typecheck && pnpm build
 ```
 
 The API suite covers arXiv id normalization, PyMuPDF extraction and chunking, the SSRF guard, SQLite search, the ReAct tool loop with a fake model client, and an upload through the ASGI app.

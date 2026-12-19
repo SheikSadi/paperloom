@@ -3,13 +3,22 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { BillingPanel } from "@/components/BillingPanel";
+import { useSession } from "@/components/SessionProvider";
 import { TopBar } from "@/components/TopBar";
 import { api } from "@/lib/api";
+import {
+  GEMINI_FLASH,
+  GEMINI_MODELS,
+  GEMINI_MODEL_LABELS,
+  resolveGeminiModel,
+} from "@/lib/gemini-models";
+import { deskStorage, isHostedDesk } from "@/lib/settings-mode";
 import type { SettingsView, SmokeResult } from "@/lib/types";
 
 type Status = { tone: "idle" | "checking" | "ok" | "bad"; text: string };
 
 export function SettingsForm() {
+  const session = useSession();
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [provider, setProvider] = useState("openai");
   const [baseUrl, setBaseUrl] = useState("https://api.openai.com/v1");
@@ -29,7 +38,7 @@ export function SettingsForm() {
         setSettings(view);
         setProvider(view.provider);
         setBaseUrl(view.base_url);
-        setModel(view.model);
+        setModel(view.provider === "gemini" ? resolveGeminiModel(view.model) : view.model);
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Settings are unavailable.");
@@ -104,9 +113,45 @@ export function SettingsForm() {
     }
   }
 
-  const local = settings?.storage !== "gcp";
-  const managedGemini = !local && provider === "gemini";
-  const geminiModels = ["gemini-2.5-flash", "gemini-2.5-pro"];
+  const storage = deskStorage(session.storage, settings?.storage);
+  const hydrated = settings != null;
+  const local = !isHostedDesk(storage);
+  const managedGemini = hydrated && !local && provider === "gemini";
+  const geminiModels = GEMINI_MODELS;
+  const selectedGemini = resolveGeminiModel(model);
+
+  if (!hydrated) {
+    return (
+      <div className="min-h-dvh">
+        <TopBar trailing={<Link href="/">Desk</Link>} />
+        <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 sm:px-8">
+          <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
+            <section className="rounded-2xl border border-line bg-sheet p-6 shadow-sheet" aria-busy="true">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Settings</p>
+              <h1 className="mt-2 font-display text-4xl tracking-tight">Loading this desk…</h1>
+              <div className="mt-6 space-y-3">
+                <div className="h-10 rounded-xl bg-room" />
+                <div className="h-10 rounded-xl bg-room" />
+                <div className="h-10 rounded-xl bg-room" />
+              </div>
+              {error ? <p className="mt-4 text-sm text-clay">{error}</p> : null}
+            </section>
+            <aside className="rounded-2xl border border-dashed border-line bg-sheet/70 p-6" aria-busy="true">
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-muted">Managed reading</p>
+              <h2 className="mt-2 font-display text-3xl tracking-tight">
+                {local ? "Checking this desk…" : "Hosted desk."}
+              </h2>
+              <p className="mt-3 text-sm leading-6 text-muted">Reading storage and billing for this account.</p>
+              <dl className="mt-6 space-y-3 text-sm">
+                <Row label="Storage" value="…" />
+                <Row label="Billing" value="…" />
+              </dl>
+            </aside>
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-dvh">
@@ -135,8 +180,10 @@ export function SettingsForm() {
                 onChange={(event) => {
                   const next = event.target.value;
                   setProvider(next);
-                  if (next === "gemini" && !local && !geminiModels.includes(model)) {
-                    setModel("gemini-2.5-flash");
+                  if (next === "gemini" && !local && !(geminiModels as readonly string[]).includes(resolveGeminiModel(model))) {
+                    setModel(GEMINI_FLASH);
+                  } else if (next === "gemini" && !local) {
+                    setModel(resolveGeminiModel(model));
                   }
                 }}
                 className="w-full rounded-xl border border-line bg-white/70 px-3 py-2"
@@ -162,12 +209,15 @@ export function SettingsForm() {
               <span className="mb-1 block text-muted">Model</span>
               {managedGemini ? (
                 <select
-                  value={geminiModels.includes(model) ? model : "gemini-2.5-flash"}
+                  value={selectedGemini}
                   onChange={(event) => setModel(event.target.value)}
                   className="w-full rounded-xl border border-line bg-white/70 px-3 py-2"
                 >
-                  <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                  {geminiModels.map((id) => (
+                    <option key={id} value={id}>
+                      {GEMINI_MODEL_LABELS[id]}
+                    </option>
+                  ))}
                 </select>
               ) : (
               <input
@@ -182,7 +232,7 @@ export function SettingsForm() {
             </label>
             {managedGemini ? (
               <p className="text-sm text-muted">
-                Gemini 2.5 runs in this project. Usage is metered on your account. A bring-your-own key stays on the OpenAI-compatible provider.
+                Gemini 3.8 Flash and Gemini 4 Hydrogen run on Vertex AI in the global location. Usage is metered on your account. A bring-your-own key stays on the OpenAI-compatible provider.
               </p>
             ) : null}
             {managedGemini ? null : (
@@ -254,8 +304,8 @@ export function SettingsForm() {
           </h2>
           <p className="mt-3 text-sm leading-6 text-muted">
             {local
-              ? "Local mode does not call Gemini or charge credits. The hosted desk at research.ai4pbd.com runs Gemini 2.5 in sheiksadi-dev, us-central1."
-              : "Gemini 2.5 runs in sheiksadi-dev, us-central1. Bring-your-own keys are envelope-encrypted with Cloud KMS. Each turn is written to your usage log."}
+              ? "Local mode does not call Gemini or charge credits. The hosted desk at research.ai4pbd.com runs Gemini 3.8 Flash and Gemini 4 Hydrogen on Vertex AI global, with Cloud Run in sheiksadi-dev, us-central1."
+              : "Gemini 3.8 Flash and Gemini 4 Hydrogen run on Vertex AI global. Cloud Run, KMS, GCS, and Firestore stay in sheiksadi-dev, us-central1. Bring-your-own keys are envelope-encrypted with Cloud KMS. Each turn is written to your usage log."}
           </p>
           <dl className="mt-6 space-y-3 text-sm">
             <Row label="Storage" value={settings?.storage ?? "…"} />
@@ -263,6 +313,7 @@ export function SettingsForm() {
             <Row label="Input tokens" value={String(settings?.usage?.input_tokens ?? 0)} />
             <Row label="Output tokens" value={String(settings?.usage?.output_tokens ?? 0)} />
             <Row label="Project" value="sheiksadi-dev" />
+            <Row label="Vertex" value="global" />
             <Row label="Region" value="us-central1" />
           </dl>
           <a href="#billing" className="mt-6 inline-block text-sm text-pine">

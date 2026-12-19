@@ -8,6 +8,7 @@ import { Assistant } from "@/components/Assistant";
 import { Mark } from "@/components/Mark";
 import type { PdfHandle } from "@/components/PdfViewer";
 import { api } from "@/lib/api";
+import { dedupeThreadMessages } from "@/lib/chat-messages";
 import type { ChatMessage, Paper, Quote } from "@/lib/types";
 
 const PdfViewer = dynamic(() => import("@/components/PdfViewer").then((mod) => mod.PdfViewer), {
@@ -37,15 +38,20 @@ export function Reader({ paperId }: { paperId: string }) {
         const next = await api<Paper>(`/api/papers/${paperId}`);
         if (cancelled) return;
         setPaper(next);
+      } catch {
+        if (!cancelled) setMissing(true);
+        return;
+      }
+      try {
         const threads = await api<{ threads: { id: string }[] }>(`/api/papers/${paperId}/threads`);
         const latest = threads.threads[0];
-        if (!latest) return;
+        if (!latest || cancelled) return;
         const thread = await api<{ messages: ChatMessage[] }>(`/api/threads/${latest.id}`);
         if (cancelled) return;
         setThreadId(latest.id);
-        setMessages(thread.messages);
+        setMessages(dedupeThreadMessages(thread.messages));
       } catch {
-        if (!cancelled) setMissing(true);
+        /* The PDF pane does not wait on the assistant thread. */
       } finally {
         if (!cancelled) setLoaded(true);
       }

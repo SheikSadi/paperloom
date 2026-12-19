@@ -101,6 +101,18 @@ variable "gemini_max_output_tokens" {
   default     = 4096
 }
 
+variable "vertex_location" {
+  description = "Vertex AI location for managed Gemini. Gemini 3.8 Flash and Gemini 4 Hydrogen are served from global. Cloud Run, KMS, GCS, and Firestore keep var.region."
+  type        = string
+  default     = "global"
+}
+
+variable "gemini_model" {
+  description = "Default managed Gemini model on the hosted desk."
+  type        = string
+  default     = "gemini-3.8-flash"
+}
+
 variable "firestore_vector_dimension" {
   description = "Dimension of the Firestore vector index on papers/{id}/chunks.embedding."
   type        = number

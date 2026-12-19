@@ -238,43 +238,43 @@ async def test_free_quota_blocks_pro_and_extra_turns() -> None:
     with as_user("user-a", "a@example.com"):
         with pytest.raises(ManagedAccessError) as pro:
             await store.consume_managed_turn(
-                model="gemini-2.5-pro",
+                model="gemini-4-hydrogen",
                 email="a@example.com",
                 daily_limit=2,
                 allowlist=set(),
             )
         assert pro.value.status_code == 403
         first = await store.consume_managed_turn(
-            model="gemini-2.5-flash",
+            model="gemini-3.8-flash",
             email="a@example.com",
             daily_limit=1,
             allowlist=set(),
         )
-        assert first == "gemini-2.5-flash"
+        assert first == "gemini-3.8-flash"
         with pytest.raises(ManagedAccessError) as capped:
             await store.consume_managed_turn(
-                model="gemini-2.5-flash",
+                model="gemini-3.8-flash",
                 email="a@example.com",
                 daily_limit=1,
                 allowlist=set(),
             )
         assert capped.value.status_code == 429
         allowed = await store.consume_managed_turn(
-            model="gemini-2.5-pro",
+            model="gemini-4-hydrogen",
             email="Ada@Example.com",
             daily_limit=1,
             allowlist={"ada@example.com"},
         )
-        assert allowed == "gemini-2.5-pro"
+        assert allowed == "gemini-4-hydrogen"
         user = store.backend.docs.setdefault("users/user-a", {"uid": "user-a"})
         user["plan"] = "pro"
         paid = await store.consume_managed_turn(
-            model="gemini-2.5-pro",
+            model="gemini-4-hydrogen",
             email="someone-else@example.com",
             daily_limit=1,
             allowlist=set(),
         )
-        assert paid == "gemini-2.5-pro"
+        assert paid == "gemini-4-hydrogen"
 
 
 @pytest.mark.asyncio
@@ -331,12 +331,12 @@ async def test_threads_and_usage_stay_under_the_user() -> None:
             )
         )
         await ledger.record(
-            UsageEvent(subject="user-a", kind="agent_turn", model="gemini-2.5-flash", input_tokens=11, output_tokens=7)
+            UsageEvent(subject="user-a", kind="agent_turn", model="gemini-3.8-flash", input_tokens=11, output_tokens=7)
         )
         first_id = next(path for path in backend.docs if "/usage_events/" in path)
         first_body = dict(backend.docs[first_id])
         await ledger.record(
-            UsageEvent(subject="user-a", kind="agent_turn", model="gemini-2.5-flash", input_tokens=1, output_tokens=1)
+            UsageEvent(subject="user-a", kind="agent_turn", model="gemini-3.8-flash", input_tokens=1, output_tokens=1)
         )
         assert backend.docs[first_id] == first_body
         summary = await ledger.summary("user-a")

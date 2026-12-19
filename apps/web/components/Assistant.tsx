@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { CitedText } from "@/components/CitedText";
-import { ApiError, isRecord, streamChat } from "@/lib/api";
+import { api, ApiError, isRecord, streamChat } from "@/lib/api";
+import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
 import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -40,7 +41,7 @@ export function Assistant({
   onQuoteUsed: () => void;
   onJump: (page: number) => void;
 }) {
-  const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => dedupeThreadMessages(initialMessages));
   const [threadId, setThreadId] = useState<string | null>(initialThreadId);
   const [draft, setDraft] = useState("");
   const [streaming, setStreaming] = useState(false);
@@ -79,6 +80,9 @@ export function Assistant({
     setStreaming(true);
     const controller = new AbortController();
     abortRef.current = controller;
+    let nextThreadId = threadId;
+    let streamFinished = false;
+    let doneOk = false;
     try {
       await streamChat(
         { paper_id: paperId, message: content, thread_id: threadId },
@@ -111,6 +115,9 @@ export function Assistant({
           } else if (event === "error" && isRecord(data) && typeof data.message === "string") {
             setError(data.message);
           } else if (event === "done" && isRecord(data) && typeof data.thread_id === "string") {
+            nextThreadId = data.thread_id;
+            streamFinished = true;
+            doneOk = data.ok === true;
             setThreadId(data.thread_id);
           }
         },
@@ -128,6 +135,20 @@ export function Assistant({
       sending.current = false;
       setStreaming(false);
       abortRef.current = null;
+      if (nextThreadId && streamFinished) {
+        try {
+          const thread = await api<{ messages: ChatMessage[] }>(`/api/threads/${nextThreadId}`);
+          const persisted = dedupeThreadMessages(thread.messages);
+          setMessages(persisted);
+          if (shouldClearStreamError(doneOk, persisted)) {
+            setError(null);
+          }
+        } catch {
+          setMessages((current) => dedupeThreadMessages(current));
+        }
+      } else {
+        setMessages((current) => dedupeThreadMessages(current));
+      }
     }
   }
 

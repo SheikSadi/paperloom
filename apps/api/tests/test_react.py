@@ -188,7 +188,7 @@ async def test_missing_api_key_and_gemini_stub_do_not_call_a_model(paper_store) 
             history=[],
             user_message="Hello",
             client=None,
-            model="gemini-2.5-pro",
+            model="gemini-4-hydrogen",
             provider="gemini",
             exa_key=None,
             x_token=None,

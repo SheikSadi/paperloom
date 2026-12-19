@@ -36,6 +36,8 @@ allowed_gemini_emails         = ""
 admin_emails                  = ""
 managed_margin_pct            = 25
 gemini_max_output_tokens      = 4096
+vertex_location               = "global"
+gemini_model                  = "gemini-3.8-flash"
 firestore_vector_dimension    = 768
 
 # Cloudflare DNS is a separate stack (infra/terraform/dns).

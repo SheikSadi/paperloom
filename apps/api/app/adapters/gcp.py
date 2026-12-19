@@ -520,7 +520,7 @@ class FirestoreStore:
                 if balance <= 0:
                     raise ManagedAccessError(
                         403,
-                        "gemini-2.5-pro is available on a paid plan.",
+                        f"{PRO_MODEL} is available on a paid plan.",
                     )
                 return resolved, "credits"
             used = int(quota.get("turns") or 0)

@@ -8,11 +8,13 @@ from pydantic import BaseModel, Field
 import httpx
 
 from app.agent.access import authorize_managed_gemini
+from app.agent.llm import resolve_gemini_model
 from app.billing.metering import actual_turn_microusd, open_smoke_reservation
 from app.factory import Services, get_services
 from app.security.identity import current_uid, require_uid
 from app.security.smoke import SmokeResult, smoke_test_llm
 from app.security.ssrf import SSRFError
+from app.settings.defaults import resolve_model, resolve_provider
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -91,8 +93,8 @@ def _hint(value: str | None) -> str | None:
 
 async def _view(services: Services) -> dict[str, object]:
     base_url = await services.vault.get(_BASE) or services.settings.default_base_url
-    model = await services.vault.get(_MODEL) or services.settings.default_model
-    provider = (await services.vault.get(_PROVIDER) or "openai").lower()
+    provider = resolve_provider(await services.vault.get(_PROVIDER), services.settings.storage)
+    model = resolve_model(await services.vault.get(_MODEL), provider=provider, settings=services.settings)
     has_key, key_hint = await _secret_status(services, _KEY)
     has_exa, exa_hint = await _secret_status(services, _EXA)
     has_x, x_hint = await _secret_status(services, _X)
@@ -168,12 +170,19 @@ async def write_settings(
     if body.provider is not None:
         provider = body.provider.strip().lower()
         if provider not in {"openai", "gemini"}:
-            provider = "openai"
+            provider = resolve_provider(None, services.settings.storage)
         await services.vault.put(_PROVIDER, provider)
     if body.base_url is not None:
         await services.vault.put(_BASE, body.base_url.strip())
     if body.model is not None:
-        await services.vault.put(_MODEL, body.model.strip())
+        model = body.model.strip()
+        provider_now = resolve_provider(
+            body.provider or await services.vault.get(_PROVIDER),
+            services.settings.storage,
+        )
+        if provider_now == "gemini":
+            model = resolve_gemini_model(model)
+        await services.vault.put(_MODEL, model)
     await _apply_secret(services, _KEY, body.api_key)
     await _apply_secret(services, _EXA, body.exa_api_key)
     await _apply_secret(services, _X, body.x_bearer_token)
@@ -185,9 +194,16 @@ async def smoke_test(
     body: SmokeIn,
     services: Services = Depends(get_services),
 ) -> dict[str, object]:
-    provider = (body.provider or await services.vault.get(_PROVIDER) or "openai").strip().lower()
+    provider = resolve_provider(
+        body.provider or await services.vault.get(_PROVIDER),
+        services.settings.storage,
+    )
     base_url = (body.base_url or await services.vault.get(_BASE) or services.settings.default_base_url).strip()
-    model = (body.model or await services.vault.get(_MODEL) or services.settings.default_model).strip()
+    model = resolve_model(
+        body.model or await services.vault.get(_MODEL),
+        provider=provider,
+        settings=services.settings,
+    )
     api_key = body.api_key.strip() if body.api_key and body.api_key.strip() else await services.vault.get(_KEY) or ""
     if provider == "gemini" and services.settings.storage == "gcp":
         from app.agent.llm import smoke_managed_gemini
