@@ -64,6 +64,14 @@ class Settings(BaseSettings):
     web_search_microusd: int = 5_000
     x_search_microusd: int = 10_000
     bdt_per_usd: float = 120.0
+    bkash_merchant_number: str = Field(
+        default="",
+        validation_alias=AliasChoices("bkash_merchant_number", "BKASH_MERCHANT_NUMBER"),
+    )
+    nagad_merchant_number: str = Field(
+        default="",
+        validation_alias=AliasChoices("nagad_merchant_number", "NAGAD_MERCHANT_NUMBER"),
+    )
     public_app_url: str = "https://research.ai4pbd.com"
 
     @field_validator("storage")

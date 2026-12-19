@@ -1,5 +1,14 @@
+"use client";
+
 import Link from "next/link";
-import { BYOK_SETTINGS_HREF, LOCAL_SETUP_URL, MANAGED_CAP_MESSAGE } from "@/lib/managed-cap";
+import { useState } from "react";
+import { BuyCreditsModal } from "@/components/BuyCreditsModal";
+import {
+  BYOK_SETTINGS_HREF,
+  LOCAL_SETUP_URL,
+  MANAGED_CAP_MESSAGE,
+  MANAGED_SPEND_UNAVAILABLE_MESSAGE,
+} from "@/lib/managed-cap";
 
 export function ManagedCapNotice({
   message,
@@ -10,6 +19,7 @@ export function ManagedCapNotice({
   compact?: boolean;
   unavailable?: boolean;
 }) {
+  const [buyOpen, setBuyOpen] = useState(false);
   return (
     <div
       className={
@@ -22,9 +32,20 @@ export function ManagedCapNotice({
       <p className="font-medium text-clay">
         {unavailable ? "Managed AI spend unavailable" : "Managed AI credit limit reached"}
       </p>
-      <p className="mt-1">{message?.trim() || MANAGED_CAP_MESSAGE}</p>
+      <p className="mt-1">
+        {message?.trim() || (unavailable ? MANAGED_SPEND_UNAVAILABLE_MESSAGE : MANAGED_CAP_MESSAGE)}
+      </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        <Link href={BYOK_SETTINGS_HREF} className="rounded-full bg-pine px-3 py-1.5 text-sm text-sheet">
+        {unavailable ? null : (
+          <button
+            type="button"
+            onClick={() => setBuyOpen(true)}
+            className="rounded-full bg-pine px-3 py-1.5 text-sm text-sheet"
+          >
+            Buy more credits
+          </button>
+        )}
+        <Link href={BYOK_SETTINGS_HREF} className="rounded-full border border-line bg-sheet px-3 py-1.5 text-sm">
           Use your own API key
         </Link>
         <a
@@ -36,6 +57,7 @@ export function ManagedCapNotice({
           Run PaperLoom locally
         </a>
       </div>
+      {unavailable ? null : <BuyCreditsModal open={buyOpen} onClose={() => setBuyOpen(false)} />}
     </div>
   );
 }

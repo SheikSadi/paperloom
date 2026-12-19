@@ -3,8 +3,10 @@
 The hosted desk records every managed Gemini turn against a per-user counter
 and a global counter in Firestore. Once either counter reaches
 ``MANAGED_AI_SPEND_BLOCK_RATIO`` of ``MANAGED_AI_SPEND_CAP_USD`` (defaults
-$0.90 of $1.00), further managed requests are refused. Bring-your-own keys
-and ``STORAGE=local`` never consult this ceiling.
+$0.90 of $1.00), further managed requests on a $0 paid-credit account are
+refused. A positive paid credit balance lifts that free-tier ceiling so the
+turn settles against purchased credits. Bring-your-own keys and
+``STORAGE=local`` never consult this ceiling.
 
 A missing or unreadable Firestore document fails closed: managed Gemini is
 not called.
@@ -33,7 +35,7 @@ BYOK_SETTINGS_PATH = "/settings#byok"
 
 FRIENDLY_MESSAGE = (
     "The managed AI credit limit has been reached. "
-    "Use your own API key in Settings, or run PaperLoom locally with Ollama."
+    "Buy more credits, use your own API key in Settings, or run PaperLoom locally with Ollama."
 )
 UNAVAILABLE_MESSAGE = (
     "Managed AI spend could not be verified, so managed Gemini is paused. "
@@ -96,9 +98,10 @@ def cap_payload(
         "block_ratio": block_ratio(settings),
         "spent_usd": format_usd_amount(spent_microusd),
         "reserved_usd": format_usd_amount(reserved_microusd),
-        "actions": ["byok", "run_locally"],
+        "actions": ["buy_credits", "byok", "run_locally"],
         "byok_settings_path": BYOK_SETTINGS_PATH,
         "local_setup_url": LOCAL_SETUP_URL,
+        "buy_credits_path": "/settings#billing",
     }
 
 
@@ -193,13 +196,15 @@ def snapshot_for_settings(settings: object, state: dict[str, Any] | None) -> dic
     user_reserved = max(0, int(state.get("user_reserved_microusd") or 0))
     global_spent = max(0, int(state.get("global_spent_microusd") or 0))
     global_reserved = max(0, int(state.get("global_reserved_microusd") or 0))
+    paid_credits = max(0, int(state.get("credit_balance_microusd") or 0))
     user_total = user_spent + user_reserved
     global_total = global_spent + global_reserved
-    blocked = user_total >= block or global_total >= block
+    over_cap = user_total >= block or global_total >= block
+    blocked = over_cap and paid_credits <= 0
     scope = None
-    if global_total >= block:
+    if blocked and global_total >= block:
         scope = "global"
-    elif user_total >= block:
+    elif blocked and user_total >= block:
         scope = "user"
     return {
         "managed_spend_usd": format_usd_amount(user_spent),

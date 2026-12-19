@@ -597,6 +597,7 @@ class FirestoreBillingLedger:
             "user_reserved_microusd": _spend_field(user, "managed_spend_reserved_microusd"),
             "global_spent_microusd": _spend_field(global_doc, "spent_microusd"),
             "global_reserved_microusd": _spend_field(global_doc, "reserved_microusd"),
+            "credit_balance_microusd": _credit_balance(user),
         }
 
     async def reclaim_stale_managed_spend_holds(self) -> int:
@@ -658,7 +659,12 @@ class FirestoreBillingLedger:
                     "status": str(existing.get("status") or "pending"),
                     "idempotent": True,
                 }
-            if global_spent + global_reserved + amount > block:
+            # Free-tier accounts stay under the $1.00 / $0.90 ceiling. A
+            # positive paid credit balance lifts that free cap so the turn
+            # can settle against purchased credits. Users with $0 credits
+            # remain blocked, including by the global safety cap.
+            paid_credits = _credit_balance(user) > 0
+            if not paid_credits and global_spent + global_reserved + amount > block:
                 raise ManagedSpendCapReached(
                     cap_payload(
                         _CapSettings(cap, block),
@@ -667,7 +673,7 @@ class FirestoreBillingLedger:
                         reserved_microusd=global_reserved,
                     )
                 )
-            if user_spent + user_reserved + amount > block:
+            if not paid_credits and user_spent + user_reserved + amount > block:
                 raise ManagedSpendCapReached(
                     cap_payload(
                         _CapSettings(cap, block),
@@ -962,6 +968,17 @@ def _spend_field(doc: dict[str, Any], field: str) -> int:
     if field not in doc:
         return 0
     value = doc[field]
+    if type(value) is not int or value < 0:
+        raise ManagedSpendUnavailable()
+    return value
+
+
+def _credit_balance(doc: dict[str, Any]) -> int:
+    """Paid credit balance. Missing is 0. Present junk fails closed."""
+
+    if "credit_balance_microusd" not in doc:
+        return 0
+    value = doc["credit_balance_microusd"]
     if type(value) is not int or value < 0:
         raise ManagedSpendUnavailable()
     return value

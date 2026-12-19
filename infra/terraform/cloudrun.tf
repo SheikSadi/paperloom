@@ -114,6 +114,18 @@ resource "google_cloud_run_v2_service" "api" {
         value = tostring(var.managed_ai_spend_block_ratio)
       }
       env {
+        name  = "BDT_PER_USD"
+        value = tostring(var.bdt_per_usd)
+      }
+      env {
+        name  = "BKASH_MERCHANT_NUMBER"
+        value = var.bkash_merchant_number
+      }
+      env {
+        name  = "NAGAD_MERCHANT_NUMBER"
+        value = var.nagad_merchant_number
+      }
+      env {
         name = "POLAR_WEBHOOK_SECRET"
         value_source {
           secret_key_ref {

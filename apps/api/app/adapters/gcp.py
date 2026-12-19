@@ -509,6 +509,7 @@ class FirestoreStore:
         daily_limit: int,
         allowlist: set[str],
         allowlist_daily_limit: int = 200,
+        prefer_credits: bool = False,
     ) -> str:
         """Atomically spend one free-tier managed turn, or refuse before Vertex."""
 
@@ -526,6 +527,8 @@ class FirestoreStore:
             paid = plan in PAID_PLANS
             balance = int(user.get("credit_balance_microusd") or 0)
             quota = await txn.get(quota_path) or {}
+            if prefer_credits and (paid or balance > 0):
+                return resolved, "credits"
             if privileged_email:
                 used = int(quota.get("allowlist_turns") or 0)
                 limit = max(0, int(allowlist_daily_limit))

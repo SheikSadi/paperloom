@@ -10,6 +10,7 @@ import httpx
 from app.agent.access import authorize_managed_gemini
 from app.agent.llm import resolve_gemini_model
 from app.billing.metering import actual_turn_microusd, open_smoke_reservation
+from app.billing.router import format_usd
 from app.billing.spend_cap import (
     open_managed_spend_hold,
     settle_managed_spend_hold,
@@ -131,7 +132,13 @@ async def _view(services: Services) -> dict[str, object]:
     if services.settings.storage == "gcp":
         try:
             account = await services.billing.get_account_billing(current_uid.get() or "")
-            view.update(snapshot_for_settings(services.settings, account.get("managed_spend")))
+            spend = account.get("managed_spend") if isinstance(account.get("managed_spend"), dict) else None
+            if isinstance(spend, dict):
+                spend = {**spend, "credit_balance_microusd": int(account.get("credit_balance_microusd") or 0)}
+            view.update(snapshot_for_settings(services.settings, spend))
+            balance = int(account.get("credit_balance_microusd") or 0)
+            view["credit_balance_usd"] = format_usd(balance)
+            view["credit_balance_microusd"] = balance
         except Exception:
             view.update(unavailable_snapshot(services.settings))
     else:
