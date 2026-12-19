@@ -25,11 +25,12 @@ uv sync --all-groups
 STORAGE=local DATA_DIR=./data uv run uvicorn app.main:app --reload --port 8000
 
 # Web — from apps/web, in another shell
+corepack enable
 pnpm install
 API_URL=http://localhost:8000 pnpm dev
 ```
 
-`uv` installs from `pyproject.toml`. `pnpm install` copies the pdf.js worker into `public/`.
+`uv` installs from `pyproject.toml`. `apps/web/package.json` pins `packageManager` to `pnpm@10.34.10`; Corepack activates that version. `pnpm install` copies the pdf.js worker into `public/`.
 
 ## What you can do
 
