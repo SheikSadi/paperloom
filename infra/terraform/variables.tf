@@ -72,7 +72,7 @@ variable "free_daily_managed_turns" {
 }
 
 variable "allowed_gemini_emails" {
-  description = "Comma-separated emails that may use Gemini Pro under the allowlist daily safety cap. Empty allows no exemptions."
+  description = "Comma-separated emails that may use Gemini Pro under the allowlist daily safety cap, for example \"biis.saadi@gmail.com\" or \"a@example.com,b@example.com\". Pass a string via TF_VAR_allowed_gemini_emails. Empty allows no exemptions."
   type        = string
   default     = ""
 }
@@ -84,7 +84,7 @@ variable "allowlist_daily_managed_turns" {
 }
 
 variable "admin_emails" {
-  description = "Comma-separated emails that may approve a bKash or Nagad top-up. Empty allows nobody. ALLOWED_GEMINI_EMAILS does not grant this."
+  description = "Comma-separated emails that may approve a bKash or Nagad top-up, for example \"biis.saadi@gmail.com\" or \"a@example.com,b@example.com\". Pass a string via TF_VAR_admin_emails. Empty allows nobody. ALLOWED_GEMINI_EMAILS does not grant this."
   type        = string
   default     = ""
 }
