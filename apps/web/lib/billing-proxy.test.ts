@@ -57,7 +57,13 @@ test("top-up confirm proxy forwards GET query and POST form body as HTML", async
     });
     return new Response("<html>ok</html>", {
       status: 200,
-      headers: { "content-type": "text/html; charset=utf-8" },
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "x-frame-options": "DENY",
+        "content-security-policy": "frame-ancestors 'none'",
+        "referrer-policy": "no-referrer",
+        "cache-control": "no-store",
+      },
     });
   };
   const getResponse = await forwardBillingPublic({
@@ -71,6 +77,10 @@ test("top-up confirm proxy forwards GET query and POST form body as HTML", async
   assert.equal(getResponse.status, 200);
   assert.match(await getResponse.text(), /ok/);
   assert.equal(getResponse.headers.get("content-type"), "text/html; charset=utf-8");
+  assert.equal(getResponse.headers.get("x-frame-options"), "DENY");
+  assert.equal(getResponse.headers.get("content-security-policy"), "frame-ancestors 'none'");
+  assert.equal(getResponse.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(getResponse.headers.get("cache-control"), "no-store");
 
   const postResponse = await forwardBillingPublic({
     request: new Request("https://research.ai4pbd.com/api/billing/topup/confirm", {
@@ -85,6 +95,10 @@ test("top-up confirm proxy forwards GET query and POST form body as HTML", async
     fetchImpl,
   });
   assert.equal(postResponse.status, 200);
+  assert.equal(postResponse.headers.get("x-frame-options"), "DENY");
+  assert.equal(postResponse.headers.get("content-security-policy"), "frame-ancestors 'none'");
+  assert.equal(postResponse.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(postResponse.headers.get("cache-control"), "no-store");
   assert.equal(calls[0].url, "http://127.0.0.1:9/api/billing/topup/confirm?token=abc.def");
   assert.equal(calls[0].method, "GET");
   assert.equal(calls[1].url, "http://127.0.0.1:9/api/billing/topup/confirm");

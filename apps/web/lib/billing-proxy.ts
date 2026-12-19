@@ -100,8 +100,16 @@ export async function forwardBillingPublic(options: {
     return jsonError(502, "Could not reach the billing API.");
   }
   const outgoing = new Headers();
-  const contentType = upstream.headers.get("content-type");
-  if (contentType) outgoing.set("content-type", contentType);
+  for (const name of [
+    "content-type",
+    "x-frame-options",
+    "content-security-policy",
+    "referrer-policy",
+    "cache-control",
+  ]) {
+    const value = upstream.headers.get(name);
+    if (value) outgoing.set(name, value);
+  }
   try {
     return new Response(await upstream.arrayBuffer(), { status: upstream.status, headers: outgoing });
   } catch {

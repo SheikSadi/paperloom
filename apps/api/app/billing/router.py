@@ -43,6 +43,12 @@ from app.security.identity import current_email, current_uid, require_uid
 router = APIRouter(prefix="/billing", tags=["billing"])
 
 _MAX_WEBHOOK_BYTES = 1_000_000
+_CONFIRM_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
 
 
 class CheckoutIn(BaseModel):
@@ -431,7 +437,15 @@ async def slack_interact(
         raise _action_http(exc) from exc
     user_id, username = slack_user(payload)
     allowed = services.settings.slack_admin_user_id_allowlist
-    if allowed and user_id not in allowed:
+    if not allowed:
+        return JSONResponse(
+            {
+                "response_type": "ephemeral",
+                "replace_original": False,
+                "text": "Slack top-up approval is not configured. Set SLACK_ADMIN_USER_IDS.",
+            }
+        )
+    if user_id not in allowed:
         return JSONResponse(
             {
                 "response_type": "ephemeral",
@@ -452,12 +466,12 @@ async def slack_interact(
             admin_email=f"slack:{user_id or username}",
         )
         refreshed = await load_topup(services.billing, uid, request_id)
-    except ActionError as exc:
+    except (ActionError, BillingError) as exc:
         return JSONResponse(
             {
                 "response_type": "ephemeral",
                 "replace_original": False,
-                "text": exc.detail,
+                "text": str(exc.detail),
             }
         )
     details = topup_view(refreshed or topup, uid=uid, email=str((refreshed or topup).get("email") or ""))
@@ -479,6 +493,10 @@ async def _confirm_token(request: Request) -> str:
     return str(form.get("token") or request.query_params.get("token") or "").strip()
 
 
+def _confirm_html(content: str, status_code: int = 200) -> HTMLResponse:
+    return HTMLResponse(content, status_code=status_code, headers=_CONFIRM_HEADERS)
+
+
 @router.get("/topup/confirm")
 async def topup_confirm_get(request: Request, services: Services = Depends(get_services)) -> HTMLResponse:
     token = (request.query_params.get("token") or "").strip()
@@ -486,9 +504,9 @@ async def topup_confirm_get(request: Request, services: Services = Depends(get_s
         claims = verify_topup_action(action_signing_secret(services.settings), token)
         topup = await load_topup(services.billing, claims["uid"], claims["request_id"])
     except ActionError as exc:
-        return HTMLResponse(confirm_error_html(exc.detail), status_code=exc.status_code)
+        return _confirm_html(confirm_error_html(exc.detail), status_code=exc.status_code)
     details = topup_view(topup, uid=claims["uid"])
-    return HTMLResponse(confirm_form_html(details, token))
+    return _confirm_html(confirm_form_html(details, token))
 
 
 @router.post("/topup/confirm")
@@ -504,9 +522,9 @@ async def topup_confirm_post(request: Request, services: Services = Depends(get_
         )
         topup = await load_topup(services.billing, claims["uid"], claims["request_id"])
     except ActionError as exc:
-        return HTMLResponse(confirm_error_html(exc.detail), status_code=exc.status_code)
+        return _confirm_html(confirm_error_html(exc.detail), status_code=exc.status_code)
     details = topup_view(topup, uid=claims["uid"])
-    return HTMLResponse(confirm_result_html(details, idempotent=bool(result.get("idempotent"))))
+    return _confirm_html(confirm_result_html(details, idempotent=bool(result.get("idempotent"))))
 
 
 @router.post("/admin/approve-topup")

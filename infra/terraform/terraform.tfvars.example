@@ -45,6 +45,7 @@ nagad_merchant_number         = ""
 # Optional. Empty falls back to the first admin_emails address for Resend alerts.
 admin_notify_email            = ""
 resend_from_email             = "PaperLoom <noreply@ai4pbd.com>"
+# Required for Slack Confirm & Credit. Empty rejects every Slack button approval.
 slack_admin_user_ids          = ""
 gemini_max_output_tokens      = 4096
 vertex_location               = "global"

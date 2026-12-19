@@ -144,7 +144,7 @@ variable "resend_from_email" {
 }
 
 variable "slack_admin_user_ids" {
-  description = "Comma-separated Slack user IDs allowed to tap Confirm & Credit. Empty allows any signed Slack user."
+  description = "Comma-separated Slack user IDs allowed to tap Confirm & Credit. Must be populated for Slack button approvals; empty rejects every Slack approval."
   type        = string
   default     = ""
 }

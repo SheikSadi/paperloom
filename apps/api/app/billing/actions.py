@@ -142,10 +142,14 @@ def verify_slack_signature(
     presented = (signature or "").strip()
     if not presented.startswith("v0="):
         raise ActionError(401, "Slack signature was rejected.")
+    try:
+        presented_bytes = presented.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ActionError(401, "Slack signature was rejected.") from exc
     basestring = b"v0:" + str(issued).encode("ascii") + b":" + body
     digest = hmac.new((secret or "").encode("utf-8"), basestring, hashlib.sha256).hexdigest()
-    expected = f"v0={digest}"
-    if not hmac.compare_digest(expected, presented):
+    expected = f"v0={digest}".encode("ascii")
+    if not hmac.compare_digest(expected, presented_bytes):
         raise ActionError(401, "Slack signature was rejected.")
 
 

@@ -211,6 +211,55 @@ async def test_slack_admin_allowlist_rejects_other_users(tmp_path, monkeypatch: 
 
 
 @pytest.mark.asyncio
+async def test_empty_slack_admin_allowlist_fails_closed(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings(tmp_path, slack_admin_user_ids="  ")
+    backend, services = _app_bundle(tmp_path, settings)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            created = await _create_topup(client)
+            body = _slack_body(created["id"])
+            denied = await client.post("/api/billing/slack/interact", content=body, headers=_slack_headers(body))
+            assert denied.status_code == 200
+            assert denied.json()["response_type"] == "ephemeral"
+            assert "SLACK_ADMIN_USER_IDS" in denied.json()["text"]
+            assert backend.docs[f"users/user-a/topup_requests/{created['id']}"]["status"] == "pending"
+            assert int(backend.docs.get("users/user-a", {}).get("credit_balance_microusd") or 0) == 0
+
+
+@pytest.mark.asyncio
+async def test_malformed_slack_button_value_returns_ephemeral_error(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    backend, services = _app_bundle(tmp_path, settings)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            created = await _create_topup(client)
+            payload = {
+                "type": "block_actions",
+                "user": {"id": "UADMIN", "username": "sadi"},
+                "actions": [{"action_id": "approve_topup", "value": "user-a:bad/id"}],
+            }
+            body = urlencode({"payload": json.dumps(payload)}).encode()
+            response = await client.post("/api/billing/slack/interact", content=body, headers=_slack_headers(body))
+            assert response.status_code == 200
+            assert response.json()["response_type"] == "ephemeral"
+            assert backend.docs[f"users/user-a/topup_requests/{created['id']}"]["status"] == "pending"
+
+
+@pytest.mark.asyncio
 async def test_email_confirm_get_does_not_credit_and_post_is_idempotent(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -229,6 +278,10 @@ async def test_email_confirm_get_does_not_credit_and_post_is_idempotent(
             preview = await client.get("/api/billing/topup/confirm", params={"token": token})
             assert preview.status_code == 200
             assert "text/html" in preview.headers["content-type"]
+            assert preview.headers["x-frame-options"] == "DENY"
+            assert preview.headers["content-security-policy"] == "frame-ancestors 'none'"
+            assert preview.headers["referrer-policy"] == "no-referrer"
+            assert preview.headers["cache-control"] == "no-store"
             assert "Confirm &amp; Credit Account" in preview.text
             assert "buyer@example.com" in preview.text
             assert "BKASH1234" in preview.text
@@ -237,6 +290,8 @@ async def test_email_confirm_get_does_not_credit_and_post_is_idempotent(
 
             credited = await client.post("/api/billing/topup/confirm", data={"token": token})
             assert credited.status_code == 200
+            assert credited.headers["x-frame-options"] == "DENY"
+            assert credited.headers["cache-control"] == "no-store"
             assert "Approved" in credited.text
             assert "$5.00" in credited.text
             assert "buyer@example.com" in credited.text
@@ -305,6 +360,19 @@ def test_confirm_html_escapes_dynamic_fields() -> None:
     result = confirm_result_html(details, idempotent=False)
     assert "<script>" not in result
     assert "buyer@example.com&lt;script&gt;" in result
+
+
+def test_non_ascii_slack_signature_is_rejected() -> None:
+    from app.billing.actions import ActionError, verify_slack_signature
+
+    with pytest.raises(ActionError) as rejected:
+        verify_slack_signature(
+            secret=SLACK_SECRET,
+            timestamp=str(int(time.time())),
+            signature="v0=café",
+            body=b"payload={}",
+        )
+    assert rejected.value.status_code == 401
 
 
 def test_topup_action_token_round_trip() -> None:
