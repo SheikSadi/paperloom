@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { useSession } from "@/components/SessionProvider";
 import { api } from "@/lib/api";
 import { deskStorage, isHostedDesk } from "@/lib/settings-mode";
@@ -120,6 +121,19 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
           value={!hydrated ? "…" : managed ? "Managed Gemini" : "Bring your own key"}
         />
       </dl>
+
+      {hydrated && !local ? (
+        <p className="mt-4 text-sm text-muted">
+          Managed AI spend ${billing?.managed_spend_usd ?? "0.00"} of ${billing?.managed_spend_cap_usd ?? "1.00"} on
+          this account. The hosted desk hard-blocks managed Gemini at ${billing?.managed_spend_block_usd ?? "0.90"}{" "}
+          per account and across all accounts. Bring-your-own keys are not counted.
+        </p>
+      ) : null}
+      {hydrated && !local && billing?.managed_spend_blocked ? (
+        <div className="mt-4">
+          <ManagedCapNotice />
+        </div>
+      ) : null}
 
       {local ? (
         <p className="mt-4 text-sm text-muted">

@@ -1,0 +1,15 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ManagedCapNotice } from "./ManagedCapNotice";
+import { MANAGED_CAP_MESSAGE } from "../lib/managed-cap";
+
+test("cap-reached prompt offers BYOK and a local Ollama path", () => {
+  const html = renderToStaticMarkup(<ManagedCapNotice />);
+  assert.match(html, /Managed AI credit limit reached/);
+  assert.match(html, new RegExp(MANAGED_CAP_MESSAGE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(html, /href="\/settings#byok"/);
+  assert.match(html, /Use your own API key/);
+  assert.match(html, /Run PaperLoom locally/);
+  assert.match(html, /#run-locally-with-ollama/);
+});

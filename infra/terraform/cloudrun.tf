@@ -106,6 +106,14 @@ resource "google_cloud_run_v2_service" "api" {
         value = tostring(var.managed_margin_pct)
       }
       env {
+        name  = "MANAGED_AI_SPEND_CAP_USD"
+        value = tostring(var.managed_ai_spend_cap_usd)
+      }
+      env {
+        name  = "MANAGED_AI_SPEND_BLOCK_RATIO"
+        value = tostring(var.managed_ai_spend_block_ratio)
+      }
+      env {
         name = "POLAR_WEBHOOK_SECRET"
         value_source {
           secret_key_ref {

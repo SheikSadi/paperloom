@@ -33,8 +33,14 @@ class Settings(BaseSettings):
     firestore_database: str = "(default)"
     internal_auth_secret: str = ""
     cors_origins: str = "http://localhost:3000"
-    default_base_url: str = Field(default="https://api.openai.com/v1")
-    default_model: str = "gpt-4o-mini"
+    default_base_url: str = Field(
+        default="https://api.openai.com/v1",
+        validation_alias=AliasChoices("default_base_url", "OPENAI_BASE_URL", "DEFAULT_BASE_URL"),
+    )
+    default_model: str = Field(
+        default="gpt-4o-mini",
+        validation_alias=AliasChoices("default_model", "OPENAI_MODEL", "DEFAULT_MODEL"),
+    )
     gemini_model: str = "gemini-3.8-flash"
     gemini_max_output_tokens: int = 4096
     free_daily_managed_turns: int = 20
@@ -42,6 +48,14 @@ class Settings(BaseSettings):
     allowed_gemini_emails: str = ""
     admin_emails: str = ""
     managed_margin_pct: int = 25
+    managed_ai_spend_cap_usd: float = Field(
+        default=1.00,
+        validation_alias=AliasChoices("managed_ai_spend_cap_usd", "MANAGED_AI_SPEND_CAP_USD"),
+    )
+    managed_ai_spend_block_ratio: float = Field(
+        default=0.90,
+        validation_alias=AliasChoices("managed_ai_spend_block_ratio", "MANAGED_AI_SPEND_BLOCK_RATIO"),
+    )
     polar_webhook_secret: str = ""
     polar_access_token: str = ""
     polar_api_base: str = "https://api.polar.sh"
@@ -83,3 +97,19 @@ class Settings(BaseSettings):
         if value < 0 or value > 1000:
             raise ValueError("MANAGED_MARGIN_PCT must be between 0 and 1000")
         return value
+
+    @field_validator("managed_ai_spend_cap_usd")
+    @classmethod
+    def _spend_cap(cls, value: float) -> float:
+        amount = float(value)
+        if amount <= 0 or amount > 1_000_000:
+            raise ValueError("MANAGED_AI_SPEND_CAP_USD must be greater than 0")
+        return amount
+
+    @field_validator("managed_ai_spend_block_ratio")
+    @classmethod
+    def _spend_ratio(cls, value: float) -> float:
+        ratio = float(value)
+        if ratio <= 0 or ratio > 1:
+            raise ValueError("MANAGED_AI_SPEND_BLOCK_RATIO must be between 0 and 1")
+        return ratio

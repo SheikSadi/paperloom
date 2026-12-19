@@ -60,7 +60,7 @@ async def test_chat_closes_the_openai_client(tmp_path, monkeypatch: pytest.Monke
         async def close(self) -> None:
             closed["value"] = True
 
-    async def fake_build(_base_url: str, _api_key: str) -> Closable:
+    async def fake_build(_base_url: str, _api_key: str, **_kwargs) -> Closable:
         return Closable()
 
     monkeypatch.setattr("app.agent.router.build_openai_client", fake_build)

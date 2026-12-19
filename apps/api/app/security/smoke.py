@@ -31,6 +31,7 @@ async def smoke_test_llm(
     *,
     provider: str = "openai",
     client: httpx.AsyncClient | None = None,
+    allow_local: bool = False,
 ) -> SmokeResult:
     if provider.strip().lower() == "gemini":
         return SmokeResult(
@@ -38,17 +39,40 @@ async def smoke_test_llm(
             method="gemini",
             detail=GeminiManagedProvider().refuse_message(),
         )
-    if not api_key.strip():
+    from app.agent.openai_compat import placeholder_api_key
+
+    resolved_key = placeholder_api_key(
+        api_key,
+        storage="local" if allow_local else "gcp",
+        base_url=base_url,
+    )
+    if not resolved_key:
         return SmokeResult(ok=False, method="config", detail="An API key is required.")
 
-    safe = await assert_safe_base_url(base_url)
+    safe = await assert_safe_base_url(base_url, allow_local=allow_local)
     root = safe.rstrip("/") + "/"
     hostname = urlparse(safe).hostname or ""
     owns_client = client is None
-    http = client or ssrf_async_client(timeout=httpx.Timeout(20.0, connect=8.0))
-    headers = {"Authorization": f"Bearer {api_key}"}
+    if client is not None:
+        http = client
+    elif allow_local:
+        from app.security.ssrf import url_is_local_target
+
+        if url_is_local_target(safe):
+            http = httpx.AsyncClient(
+                timeout=httpx.Timeout(20.0, connect=8.0),
+                follow_redirects=False,
+                trust_env=False,
+            )
+        else:
+            http = ssrf_async_client(timeout=httpx.Timeout(20.0, connect=8.0))
+    else:
+        http = ssrf_async_client(timeout=httpx.Timeout(20.0, connect=8.0))
+    headers = {"Authorization": f"Bearer {resolved_key}"}
     try:
-        models = await _request_checked(http, "GET", urljoin(root, "models"), headers=headers)
+        models = await _request_checked(
+            http, "GET", urljoin(root, "models"), headers=headers, allow_local=allow_local
+        )
         logger.info("llm smoke test host=%s method=models status=%s", hostname, models.status_code)
         if models.status_code == 200:
             return SmokeResult(ok=True, method="models", detail="GET /models succeeded.")
@@ -65,6 +89,7 @@ async def smoke_test_llm(
             urljoin(root, "chat/completions"),
             headers={**headers, "Content-Type": "application/json"},
             json=payload,
+            allow_local=allow_local,
         )
         logger.info(
             "llm smoke test host=%s method=completion status=%s",
@@ -103,6 +128,7 @@ async def _request_checked(
     client: httpx.AsyncClient,
     method: str,
     url: str,
+    allow_local: bool = False,
     **kwargs: object,
 ) -> httpx.Response:
     """Follow at most a few redirects. Drop the API key when the origin changes."""
@@ -111,7 +137,7 @@ async def _request_checked(
     original = _origin(url)
     headers = dict(kwargs.pop("headers") or {})  # type: ignore[arg-type]
     for _ in range(3):
-        await assert_safe_base_url(current)
+        await assert_safe_base_url(current, allow_local=allow_local)
         hop_headers = headers if _origin(current) == original else _without_authorization(headers)
         response = await client.request(
             method,

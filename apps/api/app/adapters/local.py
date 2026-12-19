@@ -704,7 +704,34 @@ class NoOpBillingLedger:
             "daily_free_turns_limit": 0,
             "allowlist_turns_used": 0,
             "topup_requests": [item for item in self._topups.values() if item.get("uid") in {uid, "local"}],
+            "managed_spend": {
+                "user_spent_microusd": 0,
+                "user_reserved_microusd": 0,
+                "global_spent_microusd": 0,
+                "global_reserved_microusd": 0,
+            },
         }
+
+    async def get_managed_spend(self, uid: str) -> dict:
+        del uid
+        return {
+            "user_spent_microusd": 0,
+            "user_reserved_microusd": 0,
+            "global_spent_microusd": 0,
+            "global_reserved_microusd": 0,
+        }
+
+    async def reserve_managed_spend(self, uid: str, amount_microusd: int, hold_id: str, reason: str, **_kwargs) -> dict:
+        del uid, amount_microusd, reason
+        return {"hold_id": hold_id, "status": "pending", "idempotent": False}
+
+    async def reconcile_managed_spend(self, uid: str, hold_id: str, actual_cost_microusd: int) -> dict:
+        del uid, actual_cost_microusd
+        return {"hold_id": hold_id, "status": "settled", "idempotent": False}
+
+    async def release_managed_spend(self, uid: str, hold_id: str, reason: str) -> dict:
+        del uid, reason
+        return {"hold_id": hold_id, "status": "released", "idempotent": False}
 
     async def reserve_credits(self, uid: str, amount_microusd: int, reservation_id: str, reason: str) -> dict:
         del uid

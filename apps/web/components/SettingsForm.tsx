@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { BillingPanel } from "@/components/BillingPanel";
+import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { useSession } from "@/components/SessionProvider";
 import { TopBar } from "@/components/TopBar";
 import { api } from "@/lib/api";
@@ -158,12 +159,13 @@ export function SettingsForm() {
       <TopBar trailing={<Link href="/">Desk</Link>} />
       <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 sm:px-8">
         <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
-        <section className="rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
+        <section id="byok" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Bring your own model</p>
           <h1 className="mt-2 font-display text-4xl tracking-tight">Settings</h1>
           <p className="mt-3 max-w-xl text-sm leading-6 text-muted">
-            PaperLoom sends the key only to the base URL you name, after refusing private and
-            link-local addresses. Keys stay out of the logs.
+            {local
+              ? "This local desk can use Ollama or any OpenAI-compatible server, including loopback URLs. A blank API key is sent as the placeholder ollama. Keys stay out of the logs."
+              : "PaperLoom sends the key only to the base URL you name, after refusing private and link-local addresses. Keys stay out of the logs."}
           </p>
 
           <form
@@ -312,6 +314,15 @@ export function SettingsForm() {
             <Row label="Billing" value={settings?.billing_enabled ? "Usage log" : "Off"} />
             <Row label="Input tokens" value={String(settings?.usage?.input_tokens ?? 0)} />
             <Row label="Output tokens" value={String(settings?.usage?.output_tokens ?? 0)} />
+            {local ? null : (
+              <>
+                <Row
+                  label="Managed AI spend"
+                  value={`$${settings?.managed_spend_usd ?? "0.00"} / $${settings?.managed_spend_cap_usd ?? "1.00"}`}
+                />
+                <Row label="Hard block at" value={`$${settings?.managed_spend_block_usd ?? "0.90"}`} />
+              </>
+            )}
             <Row label="Project" value="sheiksadi-dev" />
             <Row label="Vertex" value="global" />
             <Row label="Region" value="us-central1" />
@@ -319,6 +330,11 @@ export function SettingsForm() {
           <a href="#billing" className="mt-6 inline-block text-sm text-pine">
             Billing and usage
           </a>
+          {!local && settings?.managed_spend_blocked ? (
+            <div className="mt-4">
+              <ManagedCapNotice compact />
+            </div>
+          ) : null}
         </aside>
         </div>
         <BillingPanel settings={settings} />

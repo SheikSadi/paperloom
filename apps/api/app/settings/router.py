@@ -10,6 +10,7 @@ import httpx
 from app.agent.access import authorize_managed_gemini
 from app.agent.llm import resolve_gemini_model
 from app.billing.metering import actual_turn_microusd, open_smoke_reservation
+from app.billing.spend_cap import open_managed_spend_hold, settle_managed_spend_hold, snapshot_for_settings
 from app.factory import Services, get_services
 from app.security.identity import current_uid, require_uid
 from app.security.smoke import SmokeResult, smoke_test_llm
@@ -122,6 +123,16 @@ async def _view(services: Services) -> dict[str, object]:
             "output_tokens": summary.output_tokens,
             "events": summary.events,
         }
+    if services.settings.storage == "gcp":
+        try:
+            account = await services.billing.get_account_billing(current_uid.get() or "")
+            view.update(snapshot_for_settings(services.settings, account.get("managed_spend")))
+        except Exception:
+            view.update(snapshot_for_settings(services.settings, None))
+            view["managed_spend_blocked"] = True
+            view["managed_spend_unavailable"] = True
+    else:
+        view.update(snapshot_for_settings(services.settings, None))
     return view
 
 
@@ -209,15 +220,40 @@ async def smoke_test(
         from app.agent.llm import smoke_managed_gemini
 
         model = await authorize_managed_gemini(services, model)
-        reservation_id = await open_smoke_reservation(services, model)
-        billing_uid = require_uid() if reservation_id else ""
+        spend_hold_id = await open_managed_spend_hold(services, model=model, kind="managed_smoke")
+        reservation_id = None
+        billing_uid = require_uid()
         result = None
         try:
+            reservation_id = await open_smoke_reservation(services, model)
             result = await smoke_managed_gemini(services.settings, model)
+        except Exception:
+            await settle_managed_spend_hold(
+                services, billing_uid, spend_hold_id, 0, release=True, reason="smoke_failed"
+            )
+            raise
         finally:
             if reservation_id:
                 await _finish_smoke(services, billing_uid, reservation_id, model, result)
         assert result is not None
+        cost = 0
+        if result.ok or result.input_tokens or result.output_tokens:
+            cost = actual_turn_microusd(
+                services,
+                model=model,
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+                web_calls=0,
+                x_calls=0,
+            )
+        await settle_managed_spend_hold(
+            services,
+            billing_uid,
+            spend_hold_id,
+            cost,
+            release=cost <= 0,
+            reason="smoke_failed" if cost <= 0 else "settled",
+        )
         return {"ok": result.ok, "method": result.method, "detail": result.detail}
     try:
         result: SmokeResult = await smoke_test_llm(
@@ -225,6 +261,7 @@ async def smoke_test(
             api_key,
             model,
             provider=provider,
+            allow_local=services.settings.storage == "local",
         )
     except SSRFError as exc:
         return {"ok": False, "method": "ssrf", "detail": str(exc), "reason": exc.reason}

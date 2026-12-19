@@ -16,6 +16,22 @@ Open http://localhost:3000. Compose publishes both ports on `127.0.0.1` only. Th
 
 Optional keys (`OPENAI_API_KEY`, `EXA_API_KEY`, `X_BEARER_TOKEN`) can be set in a `.env` file next to the compose file, or saved later from **Settings**. See `.env.example`.
 
+### Run locally with Ollama
+
+`STORAGE=local` talks to any OpenAI-schema server through the official OpenAI SDK. Point the desk at Ollama and leave the key blank:
+
+```bash
+# Host process
+OPENAI_BASE_URL=http://localhost:11434/v1 OPENAI_MODEL=llama3.2 OPENAI_API_KEY= \
+  STORAGE=local DATA_DIR=./data uv run uvicorn app.main:app --reload --port 8000
+
+# Docker Compose (Ollama on the host)
+# OPENAI_BASE_URL=http://host.docker.internal:11434/v1
+# OPENAI_MODEL=llama3.2
+```
+
+LM Studio, vLLM, LiteLLM, and OpenRouter work the same way: set `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` when the server needs one. A blank local key is sent as the placeholder `ollama`. If the model rejects tool calling, PaperLoom retries the turn without tools. Loopback and private URLs are allowed only when `STORAGE=local`. Hosted BYOK still refuses localhost, RFC1918, and metadata addresses.
+
 ### Without Docker
 
 ```bash
@@ -38,7 +54,8 @@ API_URL=http://localhost:8000 pnpm dev
 - Drop a PDF (50 MB limit). Text is extracted per page with PyMuPDF and indexed in SQLite FTS5.
 - Highlight a passage and choose **Ask PaperLoom**. The quote is attached to the next message.
 - Watch the assistant call `search_paper`, `get_paper_pages`, `web_search`, and `x_search`. Click `[p. N]` to move the PDF.
-- Save an OpenAI-compatible `base_url`, `api_key`, and `model`. **Run smoke test** checks `GET /models`, then a one-token completion. Private, loopback, and link-local addresses (including `169.254.169.254`) are refused before any request. API keys are not logged.
+- Save an OpenAI-compatible `base_url`, `api_key`, and `model`. **Run smoke test** checks `GET /models`, then a one-token completion. On the hosted desk, private, loopback, and link-local addresses (including `169.254.169.254`) are refused before any request. Local desks may use Ollama on `localhost` or `host.docker.internal`. API keys are not logged.
+- The hosted desk caps managed Vertex / Gemini spend at `$1.00` and hard-blocks at 90% (`$0.90`), per account and across all accounts. Bring-your-own keys and `STORAGE=local` are not blocked by that ceiling.
 
 `web_search` uses the Exa API. `x_search` uses X API v2 recent search and caches results for six hours per paper. If a key is missing, the tool result says so in plain language.
 

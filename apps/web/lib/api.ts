@@ -1,22 +1,55 @@
+export type ApiErrorDetail = {
+  code?: string;
+  message?: string;
+  actions?: string[];
+  byok_settings_path?: string;
+  local_setup_url?: string;
+  cap_usd?: string;
+  block_at_usd?: string;
+  spent_usd?: string;
+  scope?: string;
+};
+
 export class ApiError extends Error {
   status: number;
+  code: string | null;
+  payload: ApiErrorDetail | null;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, payload: ApiErrorDetail | null = null) {
     super(message);
     this.status = status;
+    this.code = payload?.code ?? null;
+    this.payload = payload;
   }
 }
 
-async function errorMessage(response: Response): Promise<string> {
+function detailFromBody(body: unknown): { message: string; payload: ApiErrorDetail | null } {
+  if (!body || typeof body !== "object" || !("detail" in body)) {
+    return { message: "", payload: null };
+  }
+  const detail = (body as { detail: unknown }).detail;
+  if (typeof detail === "string") {
+    return { message: detail, payload: null };
+  }
+  if (detail && typeof detail === "object") {
+    const payload = detail as ApiErrorDetail;
+    const message = typeof payload.message === "string" ? payload.message : "";
+    return { message, payload };
+  }
+  return { message: "", payload: null };
+}
+
+async function errorMessage(response: Response): Promise<{ message: string; payload: ApiErrorDetail | null }> {
   try {
-    const body: unknown = await response.json();
-    if (body && typeof body === "object" && "detail" in body && typeof body.detail === "string") {
-      return body.detail;
+    const parsed = detailFromBody(await response.json());
+    if (parsed.message) return parsed;
+    if (parsed.payload) {
+      return { message: parsed.payload.message || `Request failed (${response.status})`, payload: parsed.payload };
     }
   } catch {
     /* non-JSON error body */
   }
-  return `Request failed (${response.status})`;
+  return { message: `Request failed (${response.status})`, payload: null };
 }
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -26,7 +59,8 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   const response = await fetch(path, { ...init, headers });
   if (!response.ok) {
-    throw new ApiError(response.status, await errorMessage(response));
+    const parsed = await errorMessage(response);
+    throw new ApiError(response.status, parsed.message, parsed.payload);
   }
   return (await response.json()) as T;
 }
@@ -43,7 +77,8 @@ export async function streamChat(
     signal,
   });
   if (!response.ok || !response.body) {
-    throw new ApiError(response.status, await errorMessage(response));
+    const parsed = await errorMessage(response);
+    throw new ApiError(response.status, parsed.message, parsed.payload);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

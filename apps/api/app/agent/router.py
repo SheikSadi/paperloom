@@ -14,6 +14,7 @@ from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
 from app.settings.defaults import resolve_model, resolve_provider
 from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools
+from app.billing.spend_cap import open_managed_spend_hold, settle_managed_spend_hold
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
@@ -80,9 +81,16 @@ async def _llm_client(
 
         client = managed_gemini_client(services.settings, model)
         return "gemini", client.model, client, exa_key, x_token
-    if not api_key:
+    from app.agent.openai_compat import placeholder_api_key
+
+    resolved_key = placeholder_api_key(api_key, storage=services.settings.storage, base_url=base_url)
+    if not resolved_key:
         return provider, model, None, exa_key, x_token
-    client = await build_openai_client(base_url, api_key)
+    client = await build_openai_client(
+        base_url,
+        resolved_key,
+        allow_local=services.settings.storage == "local",
+    )
     return provider, model, client, exa_key, x_token
 
 
@@ -153,20 +161,36 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     base_url = (await services.vault.get("llm.base_url") or services.settings.default_base_url).strip()
     resolved_model = requested_model
     reservation_id: str | None = None
+    spend_hold_id: str | None = None
     billing_uid = current_uid.get() or ""
     web_billable = False
     x_billable = False
     if provider_name == "gemini" and services.settings.storage == "gcp":
         resolved_model = await authorize_managed_gemini(services, requested_model)
         web_billable, x_billable = await platform_tools(services)
-        reservation_id = await open_credit_reservation(services, resolved_model)
+        spend_hold_id = await open_managed_spend_hold(services, model=resolved_model, kind="managed_turn")
+        billing_uid = require_uid()
+        try:
+            reservation_id = await open_credit_reservation(services, resolved_model)
+        except Exception:
+            await settle_managed_spend_hold(
+                services,
+                billing_uid,
+                spend_hold_id,
+                0,
+                release=True,
+                reason="credit_reservation_failed",
+            )
+            raise
         if reservation_id:
             billing_uid = require_uid()
 
     holder: dict[str, Any] = {
         "client": None,
         "settled": reservation_id is None,
+        "spend_settled": spend_hold_id is None,
         "reservation_id": reservation_id,
+        "spend_hold_id": spend_hold_id,
         "billing_uid": billing_uid,
         "input_tokens": 0,
         "output_tokens": 0,
@@ -314,20 +338,20 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             "web_search_calls": web_calls,
             "x_search_calls": x_calls,
         }
+        cost = actual_turn_microusd(
+            services,
+            model=str(holder["model"] or ""),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            web_calls=web_calls,
+            x_calls=x_calls,
+        )
+        usage_meta["cost_microusd"] = cost
         try:
             if reservation_id:
                 if failed:
                     await _settle_reservation(services, holder, release_reason="provider_error")
                 else:
-                    cost = actual_turn_microusd(
-                        services,
-                        model=str(holder["model"] or ""),
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                        web_calls=web_calls,
-                        x_calls=x_calls,
-                    )
-                    usage_meta["cost_microusd"] = cost
                     usage_meta["partial"] = False
                     await services.billing.reconcile_reservation(
                         billing_uid,
@@ -350,6 +374,11 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         except AdapterNotReady:
             holder["settled"] = True
             logger.info("billing ledger not ready; turn was not metered")
+        await _settle_spend_hold(
+            services,
+            holder,
+            release_reason="provider_error" if failed else "settled",
+        )
         yield sse(
             "done",
             {
@@ -366,6 +395,35 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
     )
 
 
+async def _settle_spend_hold(services: Services, holder: dict[str, Any], *, release_reason: str) -> None:
+    """Record managed Vertex spend against the per-user and global ceilings."""
+
+    hold_id = holder.get("spend_hold_id")
+    if not hold_id or holder.get("spend_settled"):
+        return
+    input_tokens, output_tokens, web_calls, x_calls = _consumed(holder)
+    spent = input_tokens > 0 or output_tokens > 0 or web_calls > 0 or x_calls > 0
+    cost = 0
+    if spent:
+        cost = actual_turn_microusd(
+            services,
+            model=str(holder.get("model") or ""),
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            web_calls=web_calls,
+            x_calls=x_calls,
+        )
+    await settle_managed_spend_hold(
+        services,
+        str(holder.get("billing_uid") or ""),
+        str(hold_id),
+        cost,
+        release=not spent,
+        reason=release_reason,
+    )
+    holder["spend_settled"] = True
+
+
 async def _finish_chat(services: Services, holder: dict[str, Any]) -> None:
     """Close the model client and settle credits even if the SSE task is cancelled."""
 
@@ -378,6 +436,7 @@ async def _finish_chat(services: Services, holder: dict[str, Any]) -> None:
                 logger.info("model client close failed")
             holder["client"] = None
         await _settle_reservation(services, holder, release_reason="client_disconnect")
+        await _settle_spend_hold(services, holder, release_reason="client_disconnect")
 
     task = asyncio.create_task(_cleanup())
     try:

@@ -16,6 +16,8 @@ Layout:
   users/{uid}/topup_requests/{request_id}
   users/{uid}/cache/{digest}
   billing_webhook_events/{idempotency_key}
+  platform/managed_spend
+  platform/managed_spend_holds/{hold_id}
   papers/{paper_id}
   papers/{paper_id}/pages/{n}
   papers/{paper_id}/chunks/{chunk_id}   embedding is a Firestore vector when present

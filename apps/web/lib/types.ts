@@ -49,6 +49,13 @@ export type SettingsView = {
   x_bearer_token_hint: string | null;
   billing_enabled: boolean;
   usage: { input_tokens: number; output_tokens: number; events: number };
+  managed_spend_usd?: string;
+  managed_spend_cap_usd?: string;
+  managed_spend_block_usd?: string;
+  managed_spend_blocked?: boolean;
+  managed_spend_scope?: string | null;
+  global_managed_spend_usd?: string;
+  managed_spend_unavailable?: boolean;
 };
 
 export type SessionView = {
@@ -113,6 +120,15 @@ export type BillingSummary = {
   ledger: BillingLedgerEntry[];
   topups: BillingTopup[];
   usage: { input_tokens: number; output_tokens: number; events: number };
+  managed_spend_usd?: string;
+  managed_spend_microusd?: number;
+  managed_spend_cap_usd?: string;
+  managed_spend_block_usd?: string;
+  managed_spend_block_ratio?: number;
+  global_managed_spend_usd?: string;
+  global_managed_spend_microusd?: number;
+  managed_spend_blocked?: boolean;
+  managed_spend_scope?: string | null;
 };
 
 export type SmokeResult = {
