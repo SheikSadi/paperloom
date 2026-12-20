@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   answerPlainText,
+  imageCopyFeedback,
   markdownForCopy,
   serializeAnswerHtml,
   writeClipboardPngPromise,
@@ -36,6 +37,7 @@ export function CopyResponseActions({
   const [busy, setBusy] = useState<CopyMode | null>(null);
   const [copied, setCopied] = useState<CopyMode | null>(null);
   const [feedback, setFeedback] = useState<CopyFeedback | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const resetTimer = useRef<number | null>(null);
 
   useEffect(() => {
@@ -44,10 +46,17 @@ export function CopyResponseActions({
     };
   }, []);
 
-  function flash(mode: CopyMode, next: CopyFeedback) {
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  function flash(mode: CopyMode, next: CopyFeedback, hold = false) {
     setCopied(next.tone === "ok" ? mode : null);
     setFeedback(next);
     if (resetTimer.current) window.clearTimeout(resetTimer.current);
+    if (hold) return;
     resetTimer.current = window.setTimeout(() => {
       setCopied(null);
       setFeedback(null);
@@ -86,15 +95,19 @@ export function CopyResponseActions({
 
       const blobPromise = renderResponsePng(answer).then((result) => result.blob);
       const result = await writeClipboardPngPromise(blobPromise);
-      flash(
-        mode,
-        result === "copied"
-          ? { tone: "ok", message: "Copied image" }
-          : {
-              tone: "warn",
-              message: "This browser could not copy the image, so the PNG was downloaded.",
-            },
-      );
+      if (result === "preview") {
+        const blob = await blobPromise;
+        setPreviewUrl((current) => {
+          if (current) URL.revokeObjectURL(current);
+          return URL.createObjectURL(blob);
+        });
+      } else {
+        setPreviewUrl((current) => {
+          if (current) URL.revokeObjectURL(current);
+          return null;
+        });
+      }
+      flash(mode, imageCopyFeedback(result), result === "preview");
     } catch (error) {
       const message = error instanceof Error ? error.message : "Copy failed.";
       flash(mode, { tone: "error", message });
@@ -105,7 +118,7 @@ export function CopyResponseActions({
 
   return (
     <div className="copy-actions">
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Copy this response">
+      <div className="copy-action-row" role="group" aria-label="Copy this response">
         {(Object.keys(LABELS) as CopyMode[]).map((mode) => {
           const isCopied = copied === mode;
           const isBusy = busy === mode;
@@ -129,6 +142,25 @@ export function CopyResponseActions({
       <p className={`copy-feedback${feedback ? ` is-${feedback.tone}` : ""}`} aria-live="polite">
         {feedback?.message ?? ""}
       </p>
+      {previewUrl ? (
+        <figure className="copy-image-preview">
+          <img src={previewUrl} alt="Rendered assistant response" />
+          <figcaption>Long-press the image to save or copy it.</figcaption>
+          <button
+            type="button"
+            className="copy-action"
+            onClick={() => {
+              setPreviewUrl((current) => {
+                if (current) URL.revokeObjectURL(current);
+                return null;
+              });
+              setFeedback(null);
+            }}
+          >
+            Dismiss preview
+          </button>
+        </figure>
+      ) : null}
     </div>
   );
 }

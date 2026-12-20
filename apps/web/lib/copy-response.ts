@@ -33,6 +33,8 @@ export type CopyFeedback = {
   message: string;
 };
 
+export type ImageCopyResult = "copied" | "shared" | "downloaded" | "preview";
+
 const DROP_TAGS = new Set(["script", "style", "iframe", "object", "embed", "link", "meta", "noscript"]);
 
 export function shouldShowAssistantCopy(opts: {
@@ -188,7 +190,28 @@ export async function writeClipboardRichText(html: string, plain: string): Promi
   return "plain";
 }
 
-export async function writeClipboardPng(blob: Blob): Promise<"copied" | "downloaded"> {
+export function pngFileFromBlob(blob: Blob, filename = "paperloom-response.png"): File {
+  return new File([blob], filename, { type: "image/png" });
+}
+
+export function canSharePngFile(file: File = pngFileFromBlob(new Blob(["png"], { type: "image/png" }))): boolean {
+  if (typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
+  if (typeof navigator.canShare !== "function") return false;
+  try {
+    return navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+export function prefersTouchImageFallback(
+  media: Pick<Window, "matchMedia"> | null = typeof window === "undefined" ? null : window,
+): boolean {
+  if (!media?.matchMedia) return false;
+  return media.matchMedia("(pointer: coarse)").matches || media.matchMedia("(max-width: 767px)").matches;
+}
+
+export async function writeClipboardPng(blob: Blob): Promise<"copied" | "failed"> {
   if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
@@ -200,15 +223,40 @@ export async function writeClipboardPng(blob: Blob): Promise<"copied" | "downloa
         ]);
         return "copied";
       } catch {
-        /* Fall through to download. */
+        /* Fall through to the share/download path. */
       }
     }
   }
-  downloadBlob(blob, "paperloom-response.png");
-  return "downloaded";
+  return "failed";
 }
 
-export async function writeClipboardPngPromise(blobPromise: Promise<Blob>): Promise<"copied" | "downloaded"> {
+export async function sharePngFile(blob: Blob): Promise<"shared" | "cancelled" | "failed"> {
+  const file = pngFileFromBlob(blob);
+  if (!canSharePngFile(file)) return "failed";
+  try {
+    await navigator.share({ files: [file], title: "PaperLoom response" });
+    return "shared";
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") return "cancelled";
+    return "failed";
+  }
+}
+
+export async function fallbackImageCopy(blob: Blob): Promise<Exclude<ImageCopyResult, "copied">> {
+  if (prefersTouchImageFallback()) {
+    const shared = await sharePngFile(blob);
+    if (shared === "shared") return "shared";
+    if (shared === "cancelled") return "preview";
+  }
+  try {
+    downloadBlob(blob, "paperloom-response.png");
+    return prefersTouchImageFallback() ? "preview" : "downloaded";
+  } catch {
+    return "preview";
+  }
+}
+
+export async function writeClipboardPngPromise(blobPromise: Promise<Blob>): Promise<ImageCopyResult> {
   if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
     try {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blobPromise })]);
@@ -219,10 +267,23 @@ export async function writeClipboardPngPromise(blobPromise: Promise<Blob>): Prom
   }
   try {
     const blob = await blobPromise;
-    return await writeClipboardPng(blob);
+    if ((await writeClipboardPng(blob)) === "copied") return "copied";
+    return await fallbackImageCopy(blob);
   } catch (error) {
     throw error instanceof Error ? error : new Error("Could not copy the response image.");
   }
+}
+
+export function imageCopyFeedback(result: ImageCopyResult): CopyFeedback {
+  if (result === "copied") return { tone: "ok", message: "Copied image" };
+  if (result === "shared") return { tone: "ok", message: "Opened the share sheet for the image" };
+  if (result === "downloaded") {
+    return { tone: "warn", message: "This browser could not copy the image, so the PNG was downloaded." };
+  }
+  return {
+    tone: "warn",
+    message: "This browser could not copy the image. Long-press the preview to save or copy it.",
+  };
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

@@ -8,9 +8,13 @@ import {
   COPY_IMAGE_WIDE,
   COPY_IMAGE_WIDTH,
   answerPlainText,
+  canSharePngFile,
   chooseCopyImageLayout,
   clipboardHtmlDocument,
+  imageCopyFeedback,
   markdownForCopy,
+  pngFileFromBlob,
+  prefersTouchImageFallback,
   serializeAnswerHtml,
   shouldShowAssistantCopy,
 } from "./copy-response";
@@ -119,6 +123,41 @@ test("plain text keeps citation labels and drops hidden KaTeX mathml", () => {
   assert.match(text, /p\. 2/);
   assert.match(text, /QKT/);
   assert.equal(text.includes("QK^T"), false);
+});
+
+test("touch layouts prefer a share or preview fallback for image copy", () => {
+  assert.equal(
+    prefersTouchImageFallback({
+      matchMedia: (query: string) => ({ matches: query.includes("pointer: coarse") }) as MediaQueryList,
+    }),
+    true,
+  );
+  assert.equal(
+    prefersTouchImageFallback({
+      matchMedia: (query: string) => ({ matches: query.includes("max-width: 767px") }) as MediaQueryList,
+    }),
+    true,
+  );
+  assert.equal(
+    prefersTouchImageFallback({
+      matchMedia: () => ({ matches: false }) as MediaQueryList,
+    }),
+    false,
+  );
+});
+
+test("image copy feedback explains mobile share, download, and preview fallbacks", () => {
+  assert.equal(imageCopyFeedback("copied").message, "Copied image");
+  assert.match(imageCopyFeedback("shared").message, /share sheet/);
+  assert.match(imageCopyFeedback("downloaded").message, /downloaded/);
+  assert.match(imageCopyFeedback("preview").message, /Long-press/);
+});
+
+test("PNG share files keep the image mime type", () => {
+  const file = pngFileFromBlob(new Blob(["png"], { type: "image/png" }));
+  assert.equal(file.name, "paperloom-response.png");
+  assert.equal(file.type, "image/png");
+  assert.equal(typeof canSharePngFile(file), "boolean");
 });
 
 test("rich HTML keeps tables, citations, and safe links", () => {

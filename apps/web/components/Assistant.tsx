@@ -168,7 +168,7 @@ export function Assistant({
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-pine">Assistant</p>
         <h2 className="truncate font-display text-lg leading-snug">{title}</h2>
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4">
+      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4 pb-5">
         {messages.length === 0 ? (
           <p className="text-sm leading-6 text-muted">
             Ask about a method, a figure, or a claim. Page citations jump the PDF. Highlight a
