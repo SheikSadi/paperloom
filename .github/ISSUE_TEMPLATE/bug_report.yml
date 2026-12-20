@@ -1,0 +1,84 @@
+name: Bug report
+description: Report something that is broken in PaperLoom.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve PaperLoom.
+
+        **Do not paste API keys, tokens, passwords, or other secrets.** Redact them from logs and screenshots. Do not include paper contents, private emails, or other personal data.
+
+        Security vulnerabilities must not be filed as public issues. Follow [SECURITY.md](https://github.com/SheikSadi/paperloom/blob/main/SECURITY.md).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug in a few sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect PaperLoom to do instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A short numbered list is enough. Use a public arXiv id if a paper is involved; do not attach unpublished PDFs.
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. See …
+    validations:
+      required: true
+  - type: input
+    id: desk-mode
+    attributes:
+      label: Desk mode
+      description: Hosted desk, or Local desk (STORAGE=local). In-app Feedback links fill this in.
+      placeholder: Hosted desk or Local desk (STORAGE=local)
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      description: PaperLoom version if you know it. The in-app Feedback links fill this in when they can.
+      placeholder: "0.1.0"
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options:
+        - Chrome
+        - Firefox
+        - Safari
+        - Edge
+        - Other / not a browser issue
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Example: Ubuntu 24.04, macOS 15, Windows 11"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Optional. Remove API keys, cookies, and paper text before pasting.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I did not include API keys, tokens, passwords, paper contents, or other secrets.
+          required: true

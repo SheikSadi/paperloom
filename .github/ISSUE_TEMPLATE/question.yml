@@ -1,0 +1,54 @@
+name: Question or docs
+description: Ask how to use PaperLoom, or report a documentation gap.
+title: "[Question]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for setup questions, local vs hosted desk questions, and documentation gaps.
+
+        Start with the [README](https://github.com/SheikSadi/paperloom#readme). Do not paste API keys. Security reports go through [SECURITY.md](https://github.com/SheikSadi/paperloom/blob/main/SECURITY.md).
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to know?
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you already tried?
+      description: Commands, settings, or README sections you followed. Redact secrets.
+  - type: input
+    id: desk-mode
+    attributes:
+      label: Desk mode
+      description: Hosted desk, or Local desk (STORAGE=local). In-app Feedback links fill this in.
+      placeholder: Hosted desk or Local desk (STORAGE=local)
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: App version
+      placeholder: "0.1.0"
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser
+      options:
+        - Chrome
+        - Firefox
+        - Safari
+        - Edge
+        - Other / not relevant
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I checked the README and existing issues.
+          required: true
+        - label: I did not include API keys, tokens, passwords, or other secrets.
+          required: true

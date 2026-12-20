@@ -99,6 +99,10 @@ flowchart LR
   api --> x
 ```
 
+## Feedback
+
+Bug reports, feature requests, and questions go to [GitHub Issues](https://github.com/SheikSadi/paperloom/issues/new/choose). The desk **Feedback** menu opens the matching issue form. GitHub handles sign-in; PaperLoom does not use a GitHub App or GitHub OAuth. Do not paste API keys into an issue. Security reports belong in [SECURITY.md](SECURITY.md), not a public issue.
+
 ## Tests
 
 ```bash

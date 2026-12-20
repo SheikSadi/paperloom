@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AccountMenu } from "@/components/AccountMenu";
 import { Assistant } from "@/components/Assistant";
+import { FeedbackMenu } from "@/components/FeedbackMenu";
 import { Mark } from "@/components/Mark";
 import type { PdfHandle } from "@/components/PdfViewer";
 import { api } from "@/lib/api";
@@ -95,26 +96,30 @@ export function Reader({ paperId }: { paperId: string }) {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-14 shrink-0 items-center gap-3 border-b border-line bg-sheet/80 px-3 backdrop-blur sm:px-4">
-        <Link href="/" className="flex items-center gap-2 text-sm text-muted hover:text-ink">
+      <header className="relative z-40 flex min-h-14 shrink-0 items-center gap-2 border-b border-line bg-sheet/80 px-3 py-1 backdrop-blur sm:gap-3 sm:px-4">
+        <Link
+          href="/"
+          className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-sm text-sm text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine"
+        >
           <Mark className="h-6 w-6" />
           <span className="hidden sm:inline">Desk</span>
         </Link>
         <h1 className="min-w-0 flex-1 truncate font-display text-lg">
           {paper?.title ?? (loaded ? "Untitled" : "Opening…")}
         </h1>
+        <FeedbackMenu />
         <AccountMenu />
         <div className="flex rounded-full border border-line p-0.5 text-xs md:hidden">
           <button
             type="button"
-            className={`rounded-full px-3 py-1 ${pane === "pdf" ? "bg-ink text-sheet" : ""}`}
+            className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine ${pane === "pdf" ? "bg-ink text-sheet" : ""}`}
             onClick={() => setPane("pdf")}
           >
             PDF
           </button>
           <button
             type="button"
-            className={`rounded-full px-3 py-1 ${pane === "chat" ? "bg-ink text-sheet" : ""}`}
+            className={`inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine ${pane === "chat" ? "bg-ink text-sheet" : ""}`}
             onClick={() => setPane("chat")}
           >
             Ask
