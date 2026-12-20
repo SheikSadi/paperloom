@@ -266,6 +266,9 @@ export function planPageRanges(
     }
     if (endY <= offsetY) {
       const next = boxes.find((box) => box.bottom > offsetY + 0.5);
+      if (next && next.bottom - next.top > limit + 0.5) {
+        throw new Error("This response contains a block that cannot fit on one image page.");
+      }
       endY = next ? Math.min(height, Math.ceil(next.bottom)) : height;
     }
     endY = Math.min(height, Math.max(endY, offsetY + 1));
@@ -280,6 +283,30 @@ export function planPageRanges(
     else ranges.push({ offsetY: last.endY, endY: height });
   }
   return ranges;
+}
+
+export function rectsShareLine(a: ContentBreakBox, b: ContentBreakBox): boolean {
+  const overlap = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  if (overlap <= 0) return false;
+  const smaller = Math.min(a.bottom - a.top, b.bottom - b.top);
+  return smaller > 0 && overlap >= smaller * 0.4;
+}
+
+export function groupRectsIntoLines(rects: ContentBreakBox[]): ContentBreakBox[] {
+  const sorted = [...rects]
+    .filter((rect) => rect.bottom > rect.top)
+    .sort((a, b) => a.top - b.top || a.bottom - b.bottom);
+  const lines: ContentBreakBox[] = [];
+  for (const rect of sorted) {
+    const line = lines.find((candidate) => rectsShareLine(candidate, rect));
+    if (line) {
+      line.top = Math.min(line.top, rect.top);
+      line.bottom = Math.max(line.bottom, rect.bottom);
+    } else {
+      lines.push({ top: rect.top, bottom: rect.bottom });
+    }
+  }
+  return lines.sort((a, b) => a.top - b.top || a.bottom - b.bottom);
 }
 
 export function lineCrossesPageBoundary(

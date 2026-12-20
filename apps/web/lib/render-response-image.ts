@@ -2,12 +2,15 @@ import { domToBlob } from "modern-screenshot";
 import {
   COPY_IMAGE_BACKGROUND,
   COPY_IMAGE_MAX_DEVICE_PX,
+  COPY_IMAGE_MAX_HEIGHT,
   COPY_IMAGE_PADDING,
   COPY_IMAGE_PIXEL_RATIO,
   COPY_IMAGE_WIDE,
   COPY_IMAGE_WIDTH,
   copyImageExceedsSafeCanvas,
+  groupRectsIntoLines,
   planCopyImagePages,
+  type ContentBreakBox,
   type CopyImagePage,
 } from "./copy-response";
 
@@ -41,22 +44,25 @@ export async function renderResponsePng(answer: HTMLElement): Promise<RenderedRe
       host.appendChild(card);
     }
 
+    await warmCaptureFonts(card, contentWidth);
     const contentHeight = Math.max(card.scrollHeight - COPY_IMAGE_PADDING * 2, clone.scrollHeight);
+    const pageCanvasHeight = Math.min(
+      Math.round(((contentWidth + COPY_IMAGE_PADDING * 2) * 16) / 9),
+      COPY_IMAGE_MAX_HEIGHT,
+    );
     const pages = planCopyImagePages({
       contentHeight,
       wide: contentWidth === COPY_IMAGE_WIDE,
-      breaks: collectBreakBoxes(clone),
+      breaks: collectBreakBoxes(clone, Math.max(1, pageCanvasHeight - COPY_IMAGE_PADDING * 2)),
     });
 
     const blobs: Blob[] = [];
-    let warmed = false;
     for (const page of pages) {
       if (copyImageExceedsSafeCanvas(page)) {
         throw new Error("The response image is too large for this browser.");
       }
       applyPageLayout(card, clone, page);
-      blobs.push(await captureCard(card, page, !warmed));
-      warmed = true;
+      blobs.push(await captureCard(card, page, false));
     }
     return { blobs, pages };
   } finally {
@@ -119,6 +125,19 @@ function applyPageLayout(card: HTMLDivElement, clone: HTMLElement, page: CopyIma
   clone.style.transform = "";
 }
 
+async function warmCaptureFonts(card: HTMLElement, contentWidth: number): Promise<void> {
+  const canvasWidth = contentWidth + COPY_IMAGE_PADDING * 2;
+  await domToBlob(card, {
+    backgroundColor: COPY_IMAGE_BACKGROUND,
+    width: canvasWidth,
+    height: Math.min(Math.max(card.scrollHeight, 1), COPY_IMAGE_MAX_HEIGHT),
+    scale: 1,
+    maximumCanvasSize: COPY_IMAGE_MAX_DEVICE_PX,
+    font: false as const,
+  });
+  await document.fonts?.ready;
+}
+
 async function captureCard(card: HTMLElement, page: CopyImagePage, warmFonts: boolean): Promise<Blob> {
   const options = {
     backgroundColor: COPY_IMAGE_BACKGROUND,
@@ -126,7 +145,8 @@ async function captureCard(card: HTMLElement, page: CopyImagePage, warmFonts: bo
     height: page.canvasHeight,
     scale: COPY_IMAGE_PIXEL_RATIO,
     maximumCanvasSize: COPY_IMAGE_MAX_DEVICE_PX,
-    font: { preferredFormat: "woff2" as const },
+    // Document fonts already include KaTeX. Embedding a second copy reflows later pages and cuts lines.
+    font: false as const,
   };
   if (warmFonts) await domToBlob(card, options);
   const blob = await domToBlob(card, options);
@@ -137,12 +157,20 @@ async function captureCard(card: HTMLElement, page: CopyImagePage, warmFonts: bo
 const UNBREAKABLE = "pre, tr, .katex-display, hr";
 const LINE_BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, blockquote";
 
-export function collectBreakBoxes(root: HTMLElement): { top: number; bottom: number }[] {
+export function collectBreakBoxes(root: HTMLElement, pageInnerHeight = Number.POSITIVE_INFINITY): ContentBreakBox[] {
   const rootTop = root.getBoundingClientRect().top;
-  const boxes: { top: number; bottom: number }[] = [];
-  const unbreakable = [...root.querySelectorAll<HTMLElement>(UNBREAKABLE)];
-  for (const node of unbreakable) {
-    boxes.push(relativeBox(node.getBoundingClientRect(), rootTop));
+  const boxes: ContentBreakBox[] = [];
+  for (const node of root.querySelectorAll<HTMLElement>(UNBREAKABLE)) {
+    const box = relativeBox(node.getBoundingClientRect(), rootTop);
+    if (box.bottom - box.top > pageInnerHeight && node.matches("pre, .katex-display")) {
+      const lines = lineBoxes(node, rootTop);
+      if (!lines.length) {
+        throw new Error("This response contains a block that cannot fit on one image page.");
+      }
+      boxes.push(...lines);
+      continue;
+    }
+    boxes.push(box);
   }
   for (const node of root.querySelectorAll<HTMLElement>(LINE_BLOCKS)) {
     if (node.closest(UNBREAKABLE)) continue;
@@ -157,22 +185,17 @@ export function collectBreakBoxes(root: HTMLElement): { top: number; bottom: num
   return boxes;
 }
 
-function lineBoxes(node: HTMLElement, rootTop: number): { top: number; bottom: number }[] {
+export function lineBoxes(node: HTMLElement, rootTop: number): ContentBreakBox[] {
   const range = node.ownerDocument.createRange();
   range.selectNodeContents(node);
-  const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
-  const lines: { top: number; bottom: number }[] = [];
-  for (const rect of rects) {
-    const box = relativeBox(rect, rootTop);
-    const current = lines[lines.length - 1];
-    if (current && Math.abs(current.top - box.top) < 3) {
-      current.top = Math.min(current.top, box.top);
-      current.bottom = Math.max(current.bottom, box.bottom);
-    } else {
-      lines.push(box);
-    }
+  const rects = [...range.getClientRects()]
+    .filter((rect) => rect.width > 0 && rect.height > 0)
+    .map((rect) => relativeBox(rect, rootTop));
+  for (const inline of node.querySelectorAll<HTMLElement>(".katex, .cite")) {
+    if (inline.closest(".katex") && !inline.classList.contains("katex")) continue;
+    rects.push(relativeBox(inline.getBoundingClientRect(), rootTop));
   }
-  return lines;
+  return groupRectsIntoLines(rects);
 }
 
 function relativeBox(rect: DOMRect, rootTop: number): { top: number; bottom: number } {

@@ -13,6 +13,7 @@ import {
   clipboardFailureMessage,
   clipboardHtmlDocument,
   copyImageExceedsSafeCanvas,
+  groupRectsIntoLines,
   imageCopyFeedback,
   markdownForCopy,
   lineCrossesPageBoundary,
@@ -155,6 +156,43 @@ test("page breaks snap to line boxes and never split a line", () => {
       }
     }
   }
+});
+
+test("KaTeX and citation fragments on one visual line group into a single break box", () => {
+  const recorded = [
+    { top: 330, bottom: 352 },
+    { top: 327.5, bottom: 349.3 },
+    { top: 332, bottom: 354 },
+    { top: 360, bottom: 382 },
+    { top: 358.2, bottom: 379.8 },
+  ];
+  const lines = groupRectsIntoLines(recorded);
+  assert.equal(lines.length, 2);
+  assert.ok(lines[0]!.top <= 327.5);
+  assert.ok(lines[0]!.bottom >= 354);
+  assert.ok(lines[1]!.top <= 358.2);
+  assert.ok(lines[1]!.bottom >= 382);
+  const pages = planPageRanges(lines, 390, 40);
+  assert.equal(lineCrossesPageBoundary(lines, pages), false);
+  assert.equal(pages.length, 2);
+});
+
+test("an oversized unbreakable block is rejected instead of dropping content", () => {
+  assert.throws(
+    () => planPageRanges([{ top: 0, bottom: 400 }], 400, 120),
+    /cannot fit on one image page/,
+  );
+});
+
+test("a tall code block can split between its internal lines", () => {
+  const lines = [];
+  for (let top = 0; top < 360; top += 18) {
+    lines.push({ top, bottom: top + 16 });
+  }
+  const pages = planPageRanges(lines, 360, 120);
+  assert.ok(pages.length > 1);
+  assert.equal(lineCrossesPageBoundary(lines, pages), false);
+  assert.equal(pages[pages.length - 1]?.endY, 360);
 });
 
 test("clipboard permission errors map to a clear message", () => {
