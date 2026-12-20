@@ -4,9 +4,11 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { BuyCreditsModal } from "@/components/BuyCreditsModal";
 import { CitedText } from "@/components/CitedText";
+import { CopyResponseActions } from "@/components/CopyResponseActions";
 import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
 import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
+import { shouldShowAssistantCopy } from "@/lib/copy-response";
 import { isManagedCapCode } from "@/lib/managed-cap";
 import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
 
@@ -166,33 +168,26 @@ export function Assistant({
         <p className="text-xs font-semibold uppercase tracking-[0.16em] text-pine">Assistant</p>
         <h2 className="truncate font-display text-lg leading-snug">{title}</h2>
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4">
+      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4 pb-5">
         {messages.length === 0 ? (
           <p className="text-sm leading-6 text-muted">
             Ask about a method, a figure, or a claim. Page citations jump the PDF. Highlight a
             passage and choose Ask PaperLoom to quote it.
           </p>
         ) : null}
-        {messages.map((message) =>
+        {messages.map((message, index) =>
           message.role === "user" ? (
             <div key={message.id} className="border-l-2 border-line pl-3 text-sm leading-6">
               <p className="whitespace-pre-wrap">{message.content}</p>
             </div>
           ) : (
-            <div key={message.id} className="space-y-2">
-              {message.tool_trace.length ? (
-                <div className="flex flex-wrap gap-2">
-                  {message.tool_trace.map((trace) => (
-                    <TraceBadge key={trace.id} trace={trace} />
-                  ))}
-                </div>
-              ) : null}
-              {message.content ? (
-                <CitedText text={message.content} onJump={onJump} />
-              ) : streaming ? (
-                <p className="text-sm text-muted">Reading…</p>
-              ) : null}
-            </div>
+            <AssistantTurn
+              key={message.id}
+              message={message}
+              streaming={streaming}
+              isLastMessage={index === messages.length - 1}
+              onJump={onJump}
+            />
           ),
         )}
         {billingBlock ? (
@@ -282,6 +277,51 @@ export function Assistant({
           )}
         </div>
       </form>
+    </div>
+  );
+}
+
+function AssistantTurn({
+  message,
+  streaming,
+  isLastMessage,
+  onJump,
+}: {
+  message: ChatMessage;
+  streaming: boolean;
+  isLastMessage: boolean;
+  onJump: (page: number) => void;
+}) {
+  const answerHost = useRef<HTMLDivElement>(null);
+  const showCopy = shouldShowAssistantCopy({
+    role: message.role,
+    content: message.content,
+    streaming,
+    isLastMessage,
+  });
+
+  return (
+    <div className="space-y-2">
+      {message.tool_trace.length ? (
+        <div className="flex flex-wrap gap-2">
+          {message.tool_trace.map((trace) => (
+            <TraceBadge key={trace.id} trace={trace} />
+          ))}
+        </div>
+      ) : null}
+      {message.content ? (
+        <div ref={answerHost}>
+          <CitedText text={message.content} onJump={onJump} />
+        </div>
+      ) : streaming ? (
+        <p className="text-sm text-muted">Reading…</p>
+      ) : null}
+      {showCopy ? (
+        <CopyResponseActions
+          markdown={message.content}
+          getAnswerElement={() => answerHost.current?.querySelector("[data-answer-root]") ?? null}
+        />
+      ) : null}
     </div>
   );
 }
