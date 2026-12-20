@@ -62,6 +62,41 @@ test("line box collection keeps inline math and citation chips on one visual lin
   assert.ok(pages[0]!.endY >= 46);
 });
 
+test("a display equation taller than a page splits at its rows", () => {
+  const rows = Array.from({ length: 8 }, (_, index) => {
+    return `<span style="top:${index}"><span class="pstrut"></span><span class="mord">x${index + 1}</span></span>`;
+  }).join("");
+  const dom = new JSDOM(`<!doctype html><div id="root"><span class="katex-display"><span class="katex"><span class="katex-html"><span class="base"><span class="mtable"><span class="col-align-r"><span class="vlist-t"><span class="vlist-r"><span class="vlist">${rows}</span></span></span></span></span></span></span></span></span></div>`);
+  const root = dom.window.document.getElementById("root") as HTMLElement;
+  const display = root.querySelector(".katex-display") as HTMLElement;
+  const katex = root.querySelector(".katex") as HTMLElement;
+  root.getBoundingClientRect = () => rect(0, 220, 0, 720);
+  display.getBoundingClientRect = () => rect(0, 180, 0, 720);
+  katex.getBoundingClientRect = () => rect(4, 176, 0, 400);
+  [...display.querySelectorAll<HTMLElement>(".vlist > span > .mord")].forEach((row, index) => {
+    row.getBoundingClientRect = () => rect(8 + index * 20, 24 + index * 20, 40, 80);
+  });
+  dom.window.Range.prototype.getClientRects = function getClientRects() {
+    return [rect(4, 176, 0, 400)] as unknown as DOMRectList;
+  };
+
+  const boxes = collectBreakBoxes(root, 100);
+  assert.equal(boxes.length, 8);
+  assert.ok(boxes[0]!.top <= 0.5);
+  assert.ok(boxes[boxes.length - 1]!.bottom >= 179.5);
+  const pages = planPageRanges(boxes, 180, 100);
+  assert.ok(pages.length > 1);
+  assert.equal(lineCrossesPageBoundary(boxes, pages), false);
+  assert.equal(pages[pages.length - 1]?.endY, 180);
+  const covered = new Set<number>();
+  for (const page of pages) {
+    for (const [index, box] of boxes.entries()) {
+      if (box.top >= page.offsetY - 0.5 && box.bottom <= page.endY + 0.5) covered.add(index);
+    }
+  }
+  assert.equal(covered.size, 8);
+});
+
 test("a code block taller than a page contributes one break box per line", () => {
   const rows = Array.from({ length: 8 }, (_, index) => `row ${index + 1}`).join("\n");
   const dom = new JSDOM(`<!doctype html><div id="root"><pre>${rows}</pre></div>`);

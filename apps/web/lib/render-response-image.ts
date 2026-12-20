@@ -163,8 +163,10 @@ export function collectBreakBoxes(root: HTMLElement, pageInnerHeight = Number.PO
   for (const node of root.querySelectorAll<HTMLElement>(UNBREAKABLE)) {
     const box = relativeBox(node.getBoundingClientRect(), rootTop);
     if (box.bottom - box.top > pageInnerHeight && node.matches("pre, .katex-display")) {
-      const lines = lineBoxes(node, rootTop);
-      if (!lines.length) {
+      const lines = node.matches(".katex-display")
+        ? displayEquationLines(node, rootTop, pageInnerHeight)
+        : lineBoxes(node, rootTop);
+      if (!lines.length || lines.some((line) => line.bottom - line.top > pageInnerHeight + 0.5)) {
         throw new Error("This response contains a block that cannot fit on one image page.");
       }
       boxes.push(...lines);
@@ -185,7 +187,32 @@ export function collectBreakBoxes(root: HTMLElement, pageInnerHeight = Number.PO
   return boxes;
 }
 
-export function lineBoxes(node: HTMLElement, rootTop: number): ContentBreakBox[] {
+export function displayEquationLines(
+  node: HTMLElement,
+  rootTop: number,
+  pageInnerHeight: number,
+): ContentBreakBox[] {
+  const display = relativeBox(node.getBoundingClientRect(), rootTop);
+  const rowNodes = [...node.querySelectorAll<HTMLElement>(".katex-html .mtable > span > .vlist-t > .vlist-r > .vlist > span")];
+  const rowBoxes = rowNodes
+    .map((row) => row.querySelector<HTMLElement>(":scope > .mord"))
+    .filter((row): row is HTMLElement => Boolean(row))
+    .map((row) => relativeBox(row.getBoundingClientRect(), rootTop))
+    .filter((box) => box.bottom > box.top);
+  let lines = groupRectsIntoLines(rowBoxes);
+  if (lines.length < 2) {
+    lines = lineBoxes(node, rootTop, pageInnerHeight);
+  }
+  if (!lines.length) return [];
+  lines[0]!.top = Math.min(lines[0]!.top, display.top);
+  lines[lines.length - 1]!.bottom = Math.max(lines[lines.length - 1]!.bottom, display.bottom);
+  if (lines.some((line) => line.bottom - line.top > pageInnerHeight + 0.5)) {
+    throw new Error("This response contains a block that cannot fit on one image page.");
+  }
+  return lines;
+}
+
+export function lineBoxes(node: HTMLElement, rootTop: number, maxKatexHeight = Number.POSITIVE_INFINITY): ContentBreakBox[] {
   const range = node.ownerDocument.createRange();
   range.selectNodeContents(node);
   const rects = [...range.getClientRects()]
@@ -193,7 +220,9 @@ export function lineBoxes(node: HTMLElement, rootTop: number): ContentBreakBox[]
     .map((rect) => relativeBox(rect, rootTop));
   for (const inline of node.querySelectorAll<HTMLElement>(".katex, .cite")) {
     if (inline.closest(".katex") && !inline.classList.contains("katex")) continue;
-    rects.push(relativeBox(inline.getBoundingClientRect(), rootTop));
+    const box = relativeBox(inline.getBoundingClientRect(), rootTop);
+    if (inline.classList.contains("katex") && box.bottom - box.top > maxKatexHeight) continue;
+    rects.push(box);
   }
   return groupRectsIntoLines(rects);
 }

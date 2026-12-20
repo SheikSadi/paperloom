@@ -98,7 +98,7 @@ export function CopyResponseActions({
 
       const answer = getAnswerElement();
       if (!answer) {
-        flash(mode, { tone: "error", message: "Could not find the rendered response." });
+        flash(mode, { tone: "error", message: "Could not find the rendered response." }, true);
         return;
       }
 
@@ -164,10 +164,14 @@ export function CopyResponseActions({
       }
       flash(mode, imageCopyFeedback(result), result === "preview" || result === "downloaded");
     } catch (error) {
-      flash(mode, {
-        tone: "error",
-        message: clipboardFailureMessage(error, error instanceof Error ? error.message : "Copy failed."),
-      });
+      flash(
+        mode,
+        {
+          tone: "error",
+          message: clipboardFailureMessage(error, error instanceof Error ? error.message : "Copy failed."),
+        },
+        true,
+      );
     } finally {
       setBusy(null);
       buttonRefs.current[mode]?.focus();
