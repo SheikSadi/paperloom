@@ -14,7 +14,8 @@ import {
   resolveGeminiModel,
 } from "@/lib/gemini-models";
 import { deskStorage, isHostedDesk } from "@/lib/settings-mode";
-import type { SettingsView, SmokeResult } from "@/lib/types";
+import { PersonalizationToggle } from "@/components/PersonalizationToggle";
+import type { MemoryView, SettingsView, SmokeResult } from "@/lib/types";
 
 type Status = { tone: "idle" | "checking" | "ok" | "bad"; text: string };
 
@@ -30,6 +31,11 @@ export function SettingsForm() {
   const [status, setStatus] = useState<Status>({ tone: "idle", text: "Not checked" });
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [memory, setMemory] = useState("");
+  const [memoryMax, setMemoryMax] = useState(8000);
+  const [personalization, setPersonalization] = useState(true);
+  const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
+  const [memoryError, setMemoryError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -44,10 +50,51 @@ export function SettingsForm() {
       .catch((err: unknown) => {
         if (!cancelled) setError(err instanceof Error ? err.message : "Settings are unavailable.");
       });
+    api<MemoryView>("/api/memory")
+      .then((view) => {
+        if (cancelled) return;
+        setMemory(view.markdown);
+        setMemoryMax(view.max_chars || 8000);
+        setPersonalization(view.personalization);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setMemoryError(err instanceof Error ? err.message : "Memory is unavailable.");
+      });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  async function saveMemory() {
+    setMemoryNotice(null);
+    setMemoryError(null);
+    try {
+      const view = await api<MemoryView>("/api/memory", {
+        method: "PUT",
+        body: JSON.stringify({ markdown: memory, personalization }),
+      });
+      setMemory(view.markdown);
+      setPersonalization(view.personalization);
+      setMemoryNotice("Memory saved.");
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "Could not save memory.");
+    }
+  }
+
+  async function savePersonalization(next: boolean) {
+    setPersonalization(next);
+    setMemoryError(null);
+    try {
+      const view = await api<MemoryView>("/api/memory", {
+        method: "PUT",
+        body: JSON.stringify({ personalization: next }),
+      });
+      setPersonalization(view.personalization);
+    } catch (err) {
+      setPersonalization(!next);
+      setMemoryError(err instanceof Error ? err.message : "Could not update personalization.");
+    }
+  }
 
   async function save() {
     setNotice(null);
@@ -345,6 +392,51 @@ export function SettingsForm() {
           ) : null}
         </aside>
         </div>
+        <section id="memory" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
+          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Research memory</p>
+          <h2 className="mt-2 font-display text-3xl tracking-tight">Your memory</h2>
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">
+            {local
+              ? "This local desk has no sign-in, so memory belongs to the install and is stored in SQLite. Anyone who can open this desk can read and edit it, the same way papers and settings work today."
+              : "Memory is a Markdown note for this account. The assistant may update it when you share lasting research interests, background, or goals. It cannot change keys or other settings."}
+          </p>
+          <div className="mt-4">
+            <PersonalizationToggle enabled={personalization} onChange={(next) => void savePersonalization(next)} />
+            <p className="mt-1 text-sm leading-6 text-muted">
+              When personalization is off, PaperLoom does not generate suggested questions, does not
+              inject memory into chat, and does not let the assistant update memory. Chat still works.
+              Memory stays saved here so you can edit it.
+            </p>
+          </div>
+          <label className="mt-4 block text-sm">
+            <span className="mb-1 flex items-center justify-between text-muted">
+              Memory (Markdown)
+              <span>
+                {memory.length} / {memoryMax}
+              </span>
+            </span>
+            <textarea
+              id="memory-markdown"
+              value={memory}
+              maxLength={memoryMax}
+              rows={10}
+              onChange={(event) => setMemory(event.target.value)}
+              className="min-h-44 w-full rounded-xl border border-line bg-white/70 px-3 py-2 font-mono text-sm outline-none focus:border-pine"
+              spellCheck={false}
+            />
+          </label>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void saveMemory()}
+              className="min-h-11 rounded-full bg-pine px-4 py-2 text-sm text-sheet"
+            >
+              Save memory
+            </button>
+            {memoryNotice ? <p className="text-sm text-pine">{memoryNotice}</p> : null}
+            {memoryError ? <p className="text-sm text-clay">{memoryError}</p> : null}
+          </div>
+        </section>
         <BillingPanel settings={settings} />
       </main>
     </div>

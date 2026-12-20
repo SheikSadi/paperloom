@@ -17,6 +17,7 @@ from app.papers.router import router as papers_router
 from app.security.identity import AuthRequired
 from app.security.middleware import InternalAuthMiddleware
 from app.security.redact import install_redaction
+from app.memory_router import router as memory_router
 from app.settings.router import router as settings_router
 
 logging.basicConfig(level=logging.INFO)
@@ -70,6 +71,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(papers_router, prefix="/api")
     app.include_router(agent_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
+    app.include_router(memory_router, prefix="/api")
     app.include_router(billing_router, prefix="/api")
     return app
 

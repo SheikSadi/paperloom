@@ -1,4 +1,8 @@
-"""The four ReAct tools. paper_id always comes from the request, not the model."""
+"""ReAct tools. paper_id always comes from the request, not the model.
+
+``update_user_memory`` is offered only while personalization is on. It writes
+the current user's Markdown memory and cannot change settings or keys.
+"""
 
 import hashlib
 import json
@@ -7,6 +11,7 @@ import logging
 import httpx
 
 from app.adapters.base import Store
+from app.agent.memory import MemoryTooLarge, write_memory_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +91,35 @@ TOOL_SPECS: list[dict] = [
     },
 ]
 
+MEMORY_TOOL_SPEC: dict = {
+    "type": "function",
+    "function": {
+        "name": "update_user_memory",
+        "description": (
+            "Replace the reader's persistent Markdown memory when they reveal lasting "
+            "research interests, background, or goals. Do not store secrets or API keys. "
+            "This tool can only update that memory document."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "markdown": {
+                    "type": "string",
+                    "description": "The full replacement Markdown for the reader's memory.",
+                }
+            },
+            "required": ["markdown"],
+        },
+    },
+}
+
+
+def tool_specs_for(*, memory_enabled: bool) -> list[dict]:
+    specs = list(TOOL_SPECS)
+    if memory_enabled:
+        specs.append(MEMORY_TOOL_SPEC)
+    return specs
+
 
 async def dispatch_tool(
     name: str,
@@ -95,6 +129,7 @@ async def dispatch_tool(
     paper_id: str,
     exa_key: str | None,
     x_token: str | None,
+    memory_enabled: bool = False,
 ) -> dict:
     try:
         if name == "get_paper_pages":
@@ -109,6 +144,21 @@ async def dispatch_tool(
             return await web_search(str(args.get("query") or ""), exa_key)
         if name == "x_search":
             return await x_search(store, paper_id, str(args.get("query") or ""), x_token)
+        if name == "update_user_memory":
+            if not memory_enabled:
+                return {"error": "Personalization is off, so memory was not updated."}
+            markdown = args.get("markdown")
+            if not isinstance(markdown, str):
+                return {"error": "Memory must be Markdown text."}
+            try:
+                saved = await write_memory_markdown(store, markdown)
+            except MemoryTooLarge as exc:
+                return {"error": str(exc)}
+            return {
+                "ok": True,
+                "chars": len(saved.markdown),
+                "updated_at": saved.updated_at,
+            }
     except (ValueError, TypeError):
         return {"error": "Tool arguments were not valid."}
     return {"error": f"Unknown tool '{name}'."}

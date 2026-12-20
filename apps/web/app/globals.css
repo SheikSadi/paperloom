@@ -259,6 +259,50 @@ textarea {
   background: var(--pine);
 }
 
+.question-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.question-pill {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fffdf8;
+  color: var(--ink);
+  text-align: left;
+  line-height: 1.35;
+}
+
+.question-pill:hover:not(:disabled),
+.question-pill:focus-visible {
+  border-color: var(--pine);
+  outline: none;
+}
+
+.question-pill:disabled {
+  opacity: 0.55;
+}
+
+.personalization-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.personalization-toggle input {
+  width: 1.35rem;
+  height: 1.35rem;
+  accent-color: var(--pine);
+}
+
 @media (max-width: 767px) {
   .reader-split {
     display: block;

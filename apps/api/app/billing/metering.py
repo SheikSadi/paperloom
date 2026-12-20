@@ -149,6 +149,8 @@ async def platform_tools(services: object) -> tuple[bool, bool]:
 
 SMOKE_INPUT_TOKENS = 1024
 SMOKE_OUTPUT_TOKENS = 16
+SUGGESTION_INPUT_TOKENS = 4096
+SUGGESTION_OUTPUT_TOKENS = 256
 
 
 def estimate_smoke_microusd(
@@ -169,6 +171,55 @@ def estimate_smoke_microusd(
             prices=prices,
         ),
     )
+
+
+def estimate_suggestion_microusd(
+    model: str,
+    *,
+    margin_pct: int,
+    prices: dict[str, tuple[int, int]] | None = None,
+) -> int:
+    """Cost of one short suggestion completion. At least one micro-USD so it is never free."""
+
+    return max(
+        1,
+        token_cost_microusd(
+            model,
+            SUGGESTION_INPUT_TOKENS,
+            SUGGESTION_OUTPUT_TOKENS,
+            margin_pct=margin_pct,
+            prices=prices,
+        ),
+    )
+
+
+async def open_suggestion_reservation(services: object, model: str) -> str | None:
+    """Reserve a small suggestion-generation cost for credit-backed accounts."""
+
+    if turn_billing_mode.get() != "credits":
+        return None
+    settings = getattr(services, "settings", None)
+    billing = getattr(services, "billing", None)
+    reserve = getattr(billing, "reserve_credits", None)
+    if settings is None or reserve is None:
+        raise HTTPException(status_code=503, detail="Managed billing is not available.")
+    amount = estimate_suggestion_microusd(
+        model,
+        margin_pct=int(getattr(settings, "managed_margin_pct", 25)),
+        prices=prices_from_settings(settings),
+    )
+    from uuid import uuid4
+
+    reservation_id = f"r_{uuid4().hex[:16]}"
+    uid = require_uid()
+    try:
+        await reserve(uid, amount, reservation_id, "managed_suggestion")
+    except InsufficientCredits as exc:
+        raise HTTPException(
+            status_code=402,
+            detail="Not enough credits to generate suggested questions.",
+        ) from exc
+    return reservation_id
 
 
 async def open_smoke_reservation(services: object, model: str) -> str | None:

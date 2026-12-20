@@ -10,6 +10,7 @@ from typing import Any, Protocol
 from app.models import (
     ChunkRecord,
     MessageRecord,
+    MemoryRecord,
     PageRecord,
     PaperRecord,
     SearchHit,
@@ -71,6 +72,15 @@ class Store(Protocol):
     async def cache_get(self, key: str) -> str | None: ...
 
     async def cache_put(self, key: str, value: str, ttl_seconds: int) -> None: ...
+
+    async def get_memory(self) -> MemoryRecord: ...
+
+    async def put_memory(
+        self,
+        *,
+        markdown: str | None = None,
+        personalization: bool | None = None,
+    ) -> MemoryRecord: ...
 
 
 class BlobCache(Protocol):

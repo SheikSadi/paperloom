@@ -18,6 +18,7 @@ from app.clock import utcnow, utcnow_iso
 
 from app.models import (
     ChunkRecord,
+    MemoryRecord,
     MessageRecord,
     PageRecord,
     PaperRecord,
@@ -101,7 +102,17 @@ CREATE TABLE IF NOT EXISTS cache (
     value TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS user_memory (
+    uid TEXT PRIMARY KEY,
+    markdown TEXT NOT NULL DEFAULT '',
+    personalization INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
 """
+
+# STORAGE=local has no sign-in. One desk, one memory document.
+LOCAL_MEMORY_UID = "local"
 
 # Vault names that may be satisfied by the environment when unset in SQLite.
 ENV_FALLBACK = {
@@ -548,6 +559,58 @@ class LocalStore:
             except Exception:
                 await self.database.rollback()
                 raise
+
+    async def get_memory(self) -> MemoryRecord:
+        cursor = await self.database.db.execute(
+            "SELECT markdown, personalization, updated_at FROM user_memory WHERE uid = ?",
+            (LOCAL_MEMORY_UID,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return MemoryRecord(markdown="", personalization=True, updated_at="")
+        return MemoryRecord(
+            markdown=str(row["markdown"] or ""),
+            personalization=bool(row["personalization"]),
+            updated_at=str(row["updated_at"] or ""),
+        )
+
+    async def put_memory(
+        self,
+        *,
+        markdown: str | None = None,
+        personalization: bool | None = None,
+    ) -> MemoryRecord:
+        current = await self.get_memory()
+        next_markdown = current.markdown if markdown is None else markdown
+        next_personalization = current.personalization if personalization is None else bool(personalization)
+        updated_at = utcnow_iso()
+        async with self.database.lock:
+            try:
+                await self.database.db.execute(
+                    """
+                    INSERT INTO user_memory (uid, markdown, personalization, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(uid) DO UPDATE SET
+                        markdown=excluded.markdown,
+                        personalization=excluded.personalization,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        LOCAL_MEMORY_UID,
+                        next_markdown,
+                        1 if next_personalization else 0,
+                        updated_at,
+                    ),
+                )
+                await self.database.commit()
+            except Exception:
+                await self.database.rollback()
+                raise
+        return MemoryRecord(
+            markdown=next_markdown,
+            personalization=next_personalization,
+            updated_at=updated_at,
+        )
 
 
 class LocalBlobCache:

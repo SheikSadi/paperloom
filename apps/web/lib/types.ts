@@ -176,3 +176,16 @@ export type Quote = {
   text: string;
   page: number;
 };
+
+export type MemoryView = {
+  markdown: string;
+  personalization: boolean;
+  updated_at: string;
+  max_chars: number;
+};
+
+export type SuggestionView = {
+  questions: string[];
+  personalization: boolean;
+  kind: "opening" | "followup" | string;
+};

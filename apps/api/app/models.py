@@ -68,6 +68,15 @@ class MessageRecord:
 
 
 @dataclass(slots=True)
+class MemoryRecord:
+    """Per-user Markdown memory. Local installs share one desk-scoped document."""
+
+    markdown: str
+    personalization: bool
+    updated_at: str
+
+
+@dataclass(slots=True)
 class UsageEvent:
     subject: str
     kind: str

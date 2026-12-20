@@ -5,16 +5,20 @@ import { useEffect, useRef, useState } from "react";
 import { BuyCreditsModal } from "@/components/BuyCreditsModal";
 import { CitedText } from "@/components/CitedText";
 import { ManagedCapNotice } from "@/components/ManagedCapNotice";
+import { PersonalizationToggle } from "@/components/PersonalizationToggle";
+import { QuestionPills } from "@/components/QuestionPills";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
 import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
 import { isManagedCapCode } from "@/lib/managed-cap";
-import type { ChatMessage, Quote, ToolTrace } from "@/lib/types";
+import { asQuestions } from "@/lib/suggestions";
+import type { ChatMessage, MemoryView, Quote, SuggestionView, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
   search_paper: "Search paper",
   get_paper_pages: "Read pages",
   web_search: "Web",
   x_search: "X",
+  update_user_memory: "Memory",
 };
 
 function labelFor(tool: string): string {
@@ -53,26 +57,112 @@ export function Assistant({
     null,
   );
   const [buyOpen, setBuyOpen] = useState(false);
+  const [personalization, setPersonalization] = useState(true);
+  const [openingQuestions, setOpeningQuestions] = useState<string[]>([]);
+  const [followups, setFollowups] = useState<string[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sending = useRef(false);
+  const suggestionSeq = useRef(0);
 
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
-  }, [messages, streaming]);
+  }, [messages, streaming, openingQuestions, followups]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<MemoryView>("/api/memory")
+      .then((view) => {
+        if (!cancelled) setPersonalization(view.personalization);
+      })
+      .catch(() => {
+        /* Chat still works if memory cannot be loaded. */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!personalization || streaming || messages.length > 0) {
+      if (!personalization || messages.length > 0) setOpeningQuestions([]);
+      return;
+    }
+    const seq = ++suggestionSeq.current;
+    api<SuggestionView>("/api/agent/suggestions", {
+      method: "POST",
+      body: JSON.stringify({ paper_id: paperId, kind: "opening" }),
+    })
+      .then((view) => {
+        if (seq !== suggestionSeq.current) return;
+        setOpeningQuestions(asQuestions(view.questions).slice(0, 3));
+      })
+      .catch(() => {
+        if (seq === suggestionSeq.current) setOpeningQuestions([]);
+      });
+  }, [paperId, personalization, streaming, messages.length]);
+
+  useEffect(() => {
+    if (!personalization || streaming || !threadId) {
+      if (!personalization) setFollowups([]);
+      return;
+    }
+    const last = messages[messages.length - 1];
+    if (!last || last.role !== "assistant" || !last.content.trim()) return;
+    void loadFollowups(threadId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threadId, personalization, streaming, messages]);
+
+  async function loadFollowups(nextThreadId: string | null) {
+    if (!personalization || !nextThreadId) {
+      setFollowups([]);
+      return;
+    }
+    const seq = ++suggestionSeq.current;
+    try {
+      const view = await api<SuggestionView>("/api/agent/suggestions", {
+        method: "POST",
+        body: JSON.stringify({ paper_id: paperId, kind: "followup", thread_id: nextThreadId }),
+      });
+      if (seq !== suggestionSeq.current) return;
+      setFollowups(asQuestions(view.questions).slice(0, 2));
+    } catch {
+      if (seq === suggestionSeq.current) setFollowups([]);
+    }
+  }
+
+  async function setPersonalizationEnabled(next: boolean) {
+    setPersonalization(next);
+    if (!next) {
+      suggestionSeq.current += 1;
+      setOpeningQuestions([]);
+      setFollowups([]);
+    }
+    try {
+      const view = await api<MemoryView>("/api/memory", {
+        method: "PUT",
+        body: JSON.stringify({ personalization: next }),
+      });
+      setPersonalization(view.personalization);
+    } catch {
+      setPersonalization(!next);
+    }
+  }
 
   function updateAssistant(id: string, recipe: (message: ChatMessage) => ChatMessage) {
     setMessages((current) => current.map((message) => (message.id === id ? recipe(message) : message)));
   }
 
-  async function send() {
+  async function send(override?: string) {
     if (sending.current) return;
-    const text = draft.trim();
+    const text = (override ?? draft).trim();
     if (!text && !quote) return;
     sending.current = true;
     const quoted = quote ? `"${quote.text}" (p. ${quote.page})` : "";
     const content = [quoted, text].filter(Boolean).join("\n\n");
     setDraft("");
+    setOpeningQuestions([]);
+    setFollowups([]);
     onQuoteUsed();
     setError(null);
     setBillingBlock(null);
@@ -163,15 +253,36 @@ export function Assistant({
   return (
     <div className="flex h-full min-h-0 flex-col bg-sheet">
       <div className="border-b border-line px-4 py-3">
-        <p className="text-xs font-semibold uppercase tracking-[0.16em] text-pine">Assistant</p>
-        <h2 className="truncate font-display text-lg leading-snug">{title}</h2>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-pine">Assistant</p>
+            <h2 className="truncate font-display text-lg leading-snug">{title}</h2>
+          </div>
+          <PersonalizationToggle
+            enabled={personalization}
+            disabled={streaming}
+            onChange={(next) => void setPersonalizationEnabled(next)}
+          />
+        </div>
+        <p className="mt-1 text-xs leading-5 text-muted">
+          Personalization uses your memory for suggested questions and lets the assistant update that
+          memory. Those extra model calls use credits on the hosted desk.
+        </p>
       </div>
       <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4">
         {messages.length === 0 ? (
-          <p className="text-sm leading-6 text-muted">
-            Ask about a method, a figure, or a claim. Page citations jump the PDF. Highlight a
-            passage and choose Ask PaperLoom to quote it.
-          </p>
+          <div className="space-y-3">
+            <p className="text-sm leading-6 text-muted">
+              Ask about a method, a figure, or a claim. Page citations jump the PDF. Highlight a
+              passage and choose Ask PaperLoom to quote it.
+            </p>
+            <QuestionPills
+              questions={openingQuestions}
+              disabled={streaming}
+              label="Suggested questions"
+              onPick={(question) => void send(question)}
+            />
+          </div>
         ) : null}
         {messages.map((message) =>
           message.role === "user" ? (
@@ -231,6 +342,14 @@ export function Assistant({
           )
         ) : null}
         {error ? <p className="text-sm text-clay">{error}</p> : null}
+        {!streaming && messages.length > 0 && messages[messages.length - 1]?.role === "assistant" ? (
+          <QuestionPills
+            questions={followups}
+            disabled={streaming}
+            label="Follow-up questions"
+            onPick={(question) => void send(question)}
+          />
+        ) : null}
       </div>
       <form
         className="border-t border-line p-3"
