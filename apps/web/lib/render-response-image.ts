@@ -201,6 +201,12 @@ export function displayEquationLines(
     .filter((box) => box.bottom > box.top);
   let lines = groupRectsIntoLines(rowBoxes);
   if (lines.length < 2) {
+    const bases = [...node.querySelectorAll<HTMLElement>(".katex-html > .base")]
+      .map((base) => relativeBox(base.getBoundingClientRect(), rootTop))
+      .filter((box) => box.bottom > box.top);
+    lines = groupRectsIntoLines(bases);
+  }
+  if (lines.length < 2) {
     lines = lineBoxes(node, rootTop, pageInnerHeight);
   }
   if (!lines.length) return [];
@@ -215,8 +221,12 @@ export function displayEquationLines(
 export function lineBoxes(node: HTMLElement, rootTop: number, maxKatexHeight = Number.POSITIVE_INFINITY): ContentBreakBox[] {
   const range = node.ownerDocument.createRange();
   range.selectNodeContents(node);
+  const tallWrappers = [node, ...node.querySelectorAll<HTMLElement>(".katex, .katex-html")]
+    .map((wrapper) => wrapper.getBoundingClientRect())
+    .filter((box) => box.height > maxKatexHeight);
   const rects = [...range.getClientRects()]
     .filter((rect) => rect.width > 0 && rect.height > 0)
+    .filter((rect) => !tallWrappers.some((wrapper) => sameBox(rect, wrapper)))
     .map((rect) => relativeBox(rect, rootTop));
   for (const inline of node.querySelectorAll<HTMLElement>(".katex, .cite")) {
     if (inline.closest(".katex") && !inline.classList.contains("katex")) continue;
@@ -225,6 +235,10 @@ export function lineBoxes(node: HTMLElement, rootTop: number, maxKatexHeight = N
     rects.push(box);
   }
   return groupRectsIntoLines(rects);
+}
+
+function sameBox(a: DOMRect, b: DOMRect): boolean {
+  return Math.abs(a.top - b.top) < 2 && Math.abs(a.bottom - b.bottom) < 2 && Math.abs(a.height - b.height) < 2;
 }
 
 function relativeBox(rect: DOMRect, rootTop: number): { top: number; bottom: number } {
