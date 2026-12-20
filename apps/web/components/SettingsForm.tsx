@@ -6,7 +6,7 @@ import { BillingPanel } from "@/components/BillingPanel";
 import { ManagedCapNotice } from "@/components/ManagedCapNotice";
 import { useSession } from "@/components/SessionProvider";
 import { TopBar } from "@/components/TopBar";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import {
   GEMINI_FLASH,
   GEMINI_MODELS,
@@ -32,6 +32,8 @@ export function SettingsForm() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [memory, setMemory] = useState("");
+  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [previousMemory, setPreviousMemory] = useState("");
   const [memoryMax, setMemoryMax] = useState(8000);
   const [personalization, setPersonalization] = useState(true);
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
@@ -54,6 +56,8 @@ export function SettingsForm() {
       .then((view) => {
         if (cancelled) return;
         setMemory(view.markdown);
+        setMemoryRevision(view.revision || 0);
+        setPreviousMemory(view.previous_markdown || "");
         setMemoryMax(view.max_chars || 8000);
         setPersonalization(view.personalization);
       })
@@ -71,13 +75,45 @@ export function SettingsForm() {
     try {
       const view = await api<MemoryView>("/api/memory", {
         method: "PUT",
-        body: JSON.stringify({ markdown: memory, personalization }),
+        body: JSON.stringify({ markdown: memory, revision: memoryRevision }),
       });
       setMemory(view.markdown);
+      setMemoryRevision(view.revision || 0);
+      setPreviousMemory(view.previous_markdown || "");
       setPersonalization(view.personalization);
       setMemoryNotice("Memory saved.");
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        try {
+          const latest = await api<MemoryView>("/api/memory");
+          setMemory(latest.markdown);
+          setMemoryRevision(latest.revision || 0);
+          setPreviousMemory(latest.previous_markdown || "");
+          setPersonalization(latest.personalization);
+        } catch {
+          /* Keep the conflict message if reload fails. */
+        }
+        setMemoryError("Memory changed elsewhere. Reloaded the latest version.");
+        return;
+      }
       setMemoryError(err instanceof Error ? err.message : "Could not save memory.");
+    }
+  }
+
+  async function restorePreviousMemory() {
+    setMemoryNotice(null);
+    setMemoryError(null);
+    try {
+      const view = await api<MemoryView>("/api/memory", {
+        method: "PUT",
+        body: JSON.stringify({ restore_previous: true, revision: memoryRevision }),
+      });
+      setMemory(view.markdown);
+      setMemoryRevision(view.revision || 0);
+      setPreviousMemory(view.previous_markdown || "");
+      setMemoryNotice("Restored the previous memory.");
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "Could not restore memory.");
     }
   }
 
@@ -433,6 +469,15 @@ export function SettingsForm() {
             >
               Save memory
             </button>
+            {previousMemory ? (
+              <button
+                type="button"
+                onClick={() => void restorePreviousMemory()}
+                className="min-h-11 rounded-full border border-line px-4 py-2 text-sm"
+              >
+                Restore previous memory
+              </button>
+            ) : null}
             {memoryNotice ? <p className="text-sm text-pine">{memoryNotice}</p> : null}
             {memoryError ? <p className="text-sm text-clay">{memoryError}</p> : null}
           </div>

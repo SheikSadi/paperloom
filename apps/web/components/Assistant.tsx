@@ -10,7 +10,7 @@ import { QuestionPills } from "@/components/QuestionPills";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
 import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
 import { isManagedCapCode } from "@/lib/managed-cap";
-import { asQuestions } from "@/lib/suggestions";
+import { asQuestions, followupCacheKey, loadFollowupsOnce } from "@/lib/suggestions";
 import type { ChatMessage, MemoryView, Quote, SuggestionView, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -58,6 +58,7 @@ export function Assistant({
   );
   const [buyOpen, setBuyOpen] = useState(false);
   const [personalization, setPersonalization] = useState(true);
+  const [memoryReady, setMemoryReady] = useState(false);
   const [openingQuestions, setOpeningQuestions] = useState<string[]>([]);
   const [followups, setFollowups] = useState<string[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
@@ -73,10 +74,14 @@ export function Assistant({
     let cancelled = false;
     api<MemoryView>("/api/memory")
       .then((view) => {
-        if (!cancelled) setPersonalization(view.personalization);
+        if (!cancelled) {
+          setPersonalization(view.personalization);
+          setMemoryReady(true);
+        }
       })
       .catch(() => {
         /* Chat still works if memory cannot be loaded. */
+        if (!cancelled) setMemoryReady(true);
       });
     return () => {
       cancelled = true;
@@ -84,7 +89,7 @@ export function Assistant({
   }, []);
 
   useEffect(() => {
-    if (!personalization || streaming || messages.length > 0) {
+    if (!memoryReady || !personalization || streaming || messages.length > 0) {
       if (!personalization || messages.length > 0) setOpeningQuestions([]);
       return;
     }
@@ -100,36 +105,36 @@ export function Assistant({
       .catch(() => {
         if (seq === suggestionSeq.current) setOpeningQuestions([]);
       });
-  }, [paperId, personalization, streaming, messages.length]);
+  }, [paperId, personalization, memoryReady, streaming, messages.length]);
+
+  const lastMessage = messages[messages.length - 1];
+  const followupMessageId =
+    lastMessage && lastMessage.role === "assistant" && lastMessage.content.trim() ? lastMessage.id : null;
 
   useEffect(() => {
-    if (!personalization || streaming || !threadId) {
-      if (!personalization) setFollowups([]);
-      return;
-    }
-    const last = messages[messages.length - 1];
-    if (!last || last.role !== "assistant" || !last.content.trim()) return;
-    void loadFollowups(threadId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, personalization, streaming, messages]);
-
-  async function loadFollowups(nextThreadId: string | null) {
-    if (!personalization || !nextThreadId) {
+    if (!memoryReady || !personalization || streaming || !threadId || !followupMessageId) {
       setFollowups([]);
       return;
     }
-    const seq = ++suggestionSeq.current;
-    try {
+    const key = followupCacheKey(threadId, followupMessageId);
+    let cancelled = false;
+    void loadFollowupsOnce(key, async () => {
       const view = await api<SuggestionView>("/api/agent/suggestions", {
         method: "POST",
-        body: JSON.stringify({ paper_id: paperId, kind: "followup", thread_id: nextThreadId }),
+        body: JSON.stringify({ paper_id: paperId, kind: "followup", thread_id: threadId }),
       });
-      if (seq !== suggestionSeq.current) return;
-      setFollowups(asQuestions(view.questions).slice(0, 2));
-    } catch {
-      if (seq === suggestionSeq.current) setFollowups([]);
-    }
-  }
+      return asQuestions(view.questions).slice(0, 2);
+    })
+      .then((questions) => {
+        if (!cancelled) setFollowups(questions);
+      })
+      .catch(() => {
+        if (!cancelled) setFollowups([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [paperId, threadId, personalization, memoryReady, streaming, followupMessageId]);
 
   async function setPersonalizationEnabled(next: boolean) {
     setPersonalization(next);

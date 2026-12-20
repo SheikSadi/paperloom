@@ -24,6 +24,8 @@ from app.agent.memory import (
     page_prompt_block,
 )
 from app.billing.metering import (
+    SUGGESTION_MAX_OUTPUT_TOKENS,
+    SUGGESTION_PROMPT_CHARS,
     actual_turn_microusd,
     estimate_suggestion_microusd,
     open_suggestion_reservation,
@@ -97,6 +99,7 @@ async def collect_completion(client: Any, model: str, messages: list[dict[str, s
         messages=messages,
         stream=True,
         temperature=0.4,
+        max_tokens=SUGGESTION_MAX_OUTPUT_TOKENS,
     )
     parts: list[str] = []
     input_tokens = 0
@@ -189,6 +192,8 @@ def _suggestion_messages(
         )
         if part
     )
+    if len(user) > SUGGESTION_PROMPT_CHARS:
+        user = user[:SUGGESTION_PROMPT_CHARS].rstrip() + "…"
     return [
         {"role": "system", "content": SUGGESTION_SYSTEM},
         {"role": "user", "content": user},
@@ -236,11 +241,18 @@ async def generate_suggestions(
     input_tokens = 0
     output_tokens = 0
     questions: list[str] = []
+    completed = False
+    hold_microusd = 0
 
     try:
         if provider_name == "gemini" and services.settings.storage == "gcp":
             spend_hold_id = await open_managed_spend_hold(
                 services, model=requested_model, kind="managed_suggestion"
+            )
+            hold_microusd = estimate_suggestion_microusd(
+                requested_model,
+                margin_pct=int(getattr(services.settings, "managed_margin_pct", 25)),
+                prices=prices_from_settings(services.settings),
             )
             billing_uid = require_uid()
             if not await _quota_allows_suggestion(services, requested_model):
@@ -257,14 +269,24 @@ async def generate_suggestions(
             else:
                 turn_billing_mode.set("free")
 
-        from app.agent.router import _llm_client
+        if provider_name == "gemini" and services.settings.storage == "gcp":
+            from app.agent.llm import managed_gemini_client
 
-        provider, model, client, _exa, _x = await _llm_client(
-            services,
-            provider=provider_name,
-            model=requested_model,
-            base_url=base_url,
-        )
+            client = managed_gemini_client(
+                services.settings,
+                requested_model,
+                max_output_tokens=SUGGESTION_MAX_OUTPUT_TOKENS,
+            )
+            model = client.model
+        else:
+            from app.agent.router import _llm_client
+
+            _provider, model, client, _exa, _x = await _llm_client(
+                services,
+                provider=provider_name,
+                model=requested_model,
+                base_url=base_url,
+            )
         if client is None:
             return {"questions": [], "personalization": True, "kind": kind}
 
@@ -277,6 +299,7 @@ async def generate_suggestions(
             count=count,
         )
         raw, input_tokens, output_tokens = await collect_completion(client, model, messages)
+        completed = True
         questions = parse_questions(raw, limit=count)
     except HTTPException:
         # Spend cap, quota, and credit errors must not break the chat sidebar.
@@ -293,7 +316,7 @@ async def generate_suggestions(
             except Exception:
                 logger.info("suggestion client close failed")
         cost = 0
-        if input_tokens or output_tokens or questions:
+        if completed or input_tokens or output_tokens or questions:
             cost = actual_turn_microusd(
                 services,
                 model=model,
@@ -302,12 +325,14 @@ async def generate_suggestions(
                 web_calls=0,
                 x_calls=0,
             )
-            if cost <= 0 and (input_tokens or output_tokens or questions):
+            if cost <= 0:
                 cost = estimate_suggestion_microusd(
                     model,
                     margin_pct=int(getattr(services.settings, "managed_margin_pct", 25)),
                     prices=prices_from_settings(services.settings),
                 )
+            if hold_microusd > 0:
+                cost = min(cost, hold_microusd)
         if reservation_id:
             try:
                 if cost > 0:

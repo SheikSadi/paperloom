@@ -181,6 +181,8 @@ export type MemoryView = {
   markdown: string;
   personalization: boolean;
   updated_at: string;
+  revision: number;
+  previous_markdown: string;
   max_chars: number;
 };
 

@@ -107,7 +107,9 @@ CREATE TABLE IF NOT EXISTS user_memory (
     uid TEXT PRIMARY KEY,
     markdown TEXT NOT NULL DEFAULT '',
     personalization INTEGER NOT NULL DEFAULT 1,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    previous_markdown TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -175,7 +177,18 @@ class LocalDatabase:
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.execute("PRAGMA foreign_keys=ON")
         await self.conn.executescript(SCHEMA)
+        await self._ensure_memory_columns()
         await self.commit()
+
+    async def _ensure_memory_columns(self) -> None:
+        cursor = await self.db.execute("PRAGMA table_info(user_memory)")
+        columns = {str(row["name"]) for row in await cursor.fetchall()}
+        if "revision" not in columns:
+            await self.db.execute("ALTER TABLE user_memory ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
+        if "previous_markdown" not in columns:
+            await self.db.execute(
+                "ALTER TABLE user_memory ADD COLUMN previous_markdown TEXT NOT NULL DEFAULT ''"
+            )
 
     def _restrict(self) -> None:
         """Keep the data directory and the database unreadable by other users."""
@@ -562,16 +575,22 @@ class LocalStore:
 
     async def get_memory(self) -> MemoryRecord:
         cursor = await self.database.db.execute(
-            "SELECT markdown, personalization, updated_at FROM user_memory WHERE uid = ?",
+            """
+            SELECT markdown, personalization, updated_at, revision, previous_markdown
+            FROM user_memory WHERE uid = ?
+            """,
             (LOCAL_MEMORY_UID,),
         )
         row = await cursor.fetchone()
         if row is None:
             return MemoryRecord(markdown="", personalization=True, updated_at="")
+        keys = row.keys()
         return MemoryRecord(
             markdown=str(row["markdown"] or ""),
             personalization=bool(row["personalization"]),
             updated_at=str(row["updated_at"] or ""),
+            revision=int(row["revision"] or 0) if "revision" in keys else 0,
+            previous_markdown=str(row["previous_markdown"] or "") if "previous_markdown" in keys else "",
         )
 
     async def put_memory(
@@ -579,30 +598,66 @@ class LocalStore:
         *,
         markdown: str | None = None,
         personalization: bool | None = None,
+        expected_revision: int | None = None,
     ) -> MemoryRecord:
-        current = await self.get_memory()
-        next_markdown = current.markdown if markdown is None else markdown
-        next_personalization = current.personalization if personalization is None else bool(personalization)
-        updated_at = utcnow_iso()
+        from app.agent.memory import MemoryConflict
+
         async with self.database.lock:
             try:
+                cursor = await self.database.db.execute(
+                    """
+                    SELECT markdown, personalization, updated_at, revision, previous_markdown
+                    FROM user_memory WHERE uid = ?
+                    """,
+                    (LOCAL_MEMORY_UID,),
+                )
+                row = await cursor.fetchone()
+                current = (
+                    MemoryRecord(markdown="", personalization=True, updated_at="", revision=0)
+                    if row is None
+                    else MemoryRecord(
+                        markdown=str(row["markdown"] or ""),
+                        personalization=bool(row["personalization"]),
+                        updated_at=str(row["updated_at"] or ""),
+                        revision=int(row["revision"] or 0),
+                        previous_markdown=str(row["previous_markdown"] or ""),
+                    )
+                )
+                if expected_revision is not None and int(expected_revision) != current.revision:
+                    raise MemoryConflict(current)
+                next_markdown = current.markdown if markdown is None else markdown
+                next_personalization = (
+                    current.personalization if personalization is None else bool(personalization)
+                )
+                markdown_changed = markdown is not None and next_markdown != current.markdown
+                next_revision = current.revision + 1 if markdown_changed else current.revision
+                previous = current.markdown if markdown_changed else current.previous_markdown
+                updated_at = utcnow_iso()
                 await self.database.db.execute(
                     """
-                    INSERT INTO user_memory (uid, markdown, personalization, updated_at)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO user_memory (
+                        uid, markdown, personalization, updated_at, revision, previous_markdown
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     ON CONFLICT(uid) DO UPDATE SET
                         markdown=excluded.markdown,
                         personalization=excluded.personalization,
-                        updated_at=excluded.updated_at
+                        updated_at=excluded.updated_at,
+                        revision=excluded.revision,
+                        previous_markdown=excluded.previous_markdown
                     """,
                     (
                         LOCAL_MEMORY_UID,
                         next_markdown,
                         1 if next_personalization else 0,
                         updated_at,
+                        next_revision,
+                        previous,
                     ),
                 )
                 await self.database.commit()
+            except MemoryConflict:
+                await self.database.rollback()
+                raise
             except Exception:
                 await self.database.rollback()
                 raise
@@ -610,6 +665,8 @@ class LocalStore:
             markdown=next_markdown,
             personalization=next_personalization,
             updated_at=updated_at,
+            revision=next_revision,
+            previous_markdown=previous,
         )
 
 

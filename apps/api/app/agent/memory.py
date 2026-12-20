@@ -33,6 +33,18 @@ class MemoryTooLarge(ValueError):
     """Raised when Markdown exceeds MEMORY_MAX_CHARS."""
 
 
+class MemoryConflict(Exception):
+    """Raised when a memory write does not match the current revision."""
+
+    def __init__(self, current: MemoryRecord) -> None:
+        super().__init__("Memory changed since it was loaded.")
+        self.current = current
+
+
+class MemoryEmptyRewrite(ValueError):
+    """Raised when the agent tries to replace a non-empty memory with blank text."""
+
+
 def normalize_memory(markdown: str) -> str:
     """Scrub secrets, drop NULs, and enforce the size cap. Does not truncate."""
 
@@ -44,7 +56,10 @@ def normalize_memory(markdown: str) -> str:
 
 
 def fence_untrusted(text: str, begin: str, end: str) -> str:
-    cleaned = (text or "").replace(begin, "").replace(end, "")
+    cleaned = text or ""
+    # One pass can reassemble a marker from nested fragments.
+    while begin in cleaned or end in cleaned:
+        cleaned = cleaned.replace(begin, "").replace(end, "")
     return f"{begin}\n{cleaned}\n{end}"
 
 
@@ -68,7 +83,11 @@ async def read_memory(store: Store) -> MemoryRecord:
 
 
 async def write_memory_markdown(store: Store, markdown: str) -> MemoryRecord:
-    return await store.put_memory(markdown=normalize_memory(markdown))
+    current = await store.get_memory()
+    cleaned = normalize_memory(markdown)
+    if current.markdown.strip() and not cleaned.strip():
+        raise MemoryEmptyRewrite("Refusing to replace saved memory with an empty document.")
+    return await store.put_memory(markdown=cleaned, expected_revision=current.revision)
 
 
 def clip_question(text: str) -> str | None:

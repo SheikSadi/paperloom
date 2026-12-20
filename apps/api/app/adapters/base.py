@@ -80,6 +80,7 @@ class Store(Protocol):
         *,
         markdown: str | None = None,
         personalization: bool | None = None,
+        expected_revision: int | None = None,
     ) -> MemoryRecord: ...
 
 

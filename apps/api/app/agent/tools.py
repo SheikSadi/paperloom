@@ -11,7 +11,7 @@ import logging
 import httpx
 
 from app.adapters.base import Store
-from app.agent.memory import MemoryTooLarge, write_memory_markdown
+from app.agent.memory import MemoryConflict, MemoryEmptyRewrite, MemoryTooLarge, write_memory_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +154,10 @@ async def dispatch_tool(
                 saved = await write_memory_markdown(store, markdown)
             except MemoryTooLarge as exc:
                 return {"error": str(exc)}
+            except MemoryEmptyRewrite as exc:
+                return {"error": str(exc)}
+            except MemoryConflict:
+                return {"error": "Memory changed before this update could be saved. Read it again and retry."}
             return {
                 "ok": True,
                 "chars": len(saved.markdown),

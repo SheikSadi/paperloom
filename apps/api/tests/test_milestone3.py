@@ -683,7 +683,7 @@ class _SDK:
 
 
 def _install_gemini(monkeypatch: pytest.MonkeyPatch, calls: dict[str, int], *, blow: bool = False) -> None:
-    def factory(settings, model):
+    def factory(settings, model, **_kwargs):
         provider = ManagedGeminiProvider(
             project="sheiksadi-dev",
             location="us-central1",

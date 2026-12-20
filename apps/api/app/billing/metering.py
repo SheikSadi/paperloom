@@ -149,8 +149,12 @@ async def platform_tools(services: object) -> tuple[bool, bool]:
 
 SMOKE_INPUT_TOKENS = 1024
 SMOKE_OUTPUT_TOKENS = 16
-SUGGESTION_INPUT_TOKENS = 4096
-SUGGESTION_OUTPUT_TOKENS = 256
+# Worst-case suggestion call: capped prompt plus capped output and thinking.
+SUGGESTION_MAX_OUTPUT_TOKENS = 256
+SUGGESTION_THINKING_TOKENS = 4096
+SUGGESTION_INPUT_TOKENS = 16384
+SUGGESTION_OUTPUT_TOKENS = SUGGESTION_MAX_OUTPUT_TOKENS + SUGGESTION_THINKING_TOKENS
+SUGGESTION_PROMPT_CHARS = 12000
 
 
 def estimate_smoke_microusd(
@@ -179,7 +183,7 @@ def estimate_suggestion_microusd(
     margin_pct: int,
     prices: dict[str, tuple[int, int]] | None = None,
 ) -> int:
-    """Cost of one short suggestion completion. At least one micro-USD so it is never free."""
+    """Worst-case cost of one suggestion completion. At least one micro-USD so it is never free."""
 
     return max(
         1,

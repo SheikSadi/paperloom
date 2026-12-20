@@ -42,7 +42,7 @@ def _settings(tmp_path, **overrides) -> Settings:
 
 
 def _install_gemini(monkeypatch: pytest.MonkeyPatch, calls: dict[str, int]) -> None:
-    def factory(settings, model):
+    def factory(settings, model, **_kwargs):
         provider = ManagedGeminiProvider(
             project="sheiksadi-dev",
             location="global",

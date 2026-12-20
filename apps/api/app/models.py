@@ -74,6 +74,8 @@ class MemoryRecord:
     markdown: str
     personalization: bool
     updated_at: str
+    revision: int = 0
+    previous_markdown: str = ""
 
 
 @dataclass(slots=True)
