@@ -34,6 +34,12 @@ export type CopyImagePage = CopyImageLayout & {
   index: number;
   pageCount: number;
   offsetY: number;
+  endY: number;
+};
+
+export type ContentBreakBox = {
+  top: number;
+  bottom: number;
 };
 
 export type CopyFeedback = {
@@ -184,46 +190,128 @@ export function copyImageExceedsSafeCanvas(layout: CopyImageLayout): boolean {
   );
 }
 
-export function planCopyImagePages(opts: { contentHeight: number; wide?: boolean }): CopyImagePage[] {
+export function planCopyImagePages(opts: {
+  contentHeight: number;
+  wide?: boolean;
+  breaks?: ContentBreakBox[];
+}): CopyImagePage[] {
   const contentHeight = Math.max(1, Math.ceil(opts.contentHeight));
   const single = chooseCopyImageLayout({ contentHeight, wide: opts.wide });
   const readableHeight = Math.round((contentHeight + COPY_IMAGE_PADDING * 2) * COPY_IMAGE_MIN_SCALE);
   const needsSplit = readableHeight > COPY_IMAGE_MAX_HEIGHT || copyImageExceedsSafeCanvas(single);
   if (!needsSplit) {
-    return [{ ...single, index: 0, pageCount: 1, offsetY: 0 }];
+    return [{ ...single, index: 0, pageCount: 1, offsetY: 0, endY: contentHeight }];
   }
 
   const contentWidth = opts.wide ? COPY_IMAGE_WIDE : COPY_IMAGE_WIDTH;
   const canvasWidth = contentWidth + COPY_IMAGE_PADDING * 2;
   const pageCanvasHeight = Math.min(Math.round((canvasWidth * 16) / 9), COPY_IMAGE_MAX_HEIGHT);
   const sliceHeight = Math.max(1, pageCanvasHeight - COPY_IMAGE_PADDING * 2);
-  const pageCount = Math.max(1, Math.ceil(contentHeight / sliceHeight));
-  const pages: CopyImagePage[] = [];
-  for (let index = 0; index < pageCount; index += 1) {
-    const offsetY = index * sliceHeight;
-    const remaining = Math.max(1, contentHeight - offsetY);
-    const last = index === pageCount - 1;
-    const layout = last
-      ? chooseCopyImageLayout({ contentHeight: remaining, wide: opts.wide })
-      : {
-          canvasWidth,
-          canvasHeight: pageCanvasHeight,
-          contentWidth,
-          scale: 1,
-          ratio: "9:16" as const,
-          padded: false,
-          scaled: false,
-        };
-    pages.push({
-      ...layout,
-      canvasHeight: Math.min(layout.canvasHeight, COPY_IMAGE_MAX_HEIGHT),
-      scale: Math.max(layout.scale, COPY_IMAGE_MIN_SCALE),
+  const ranges = planPageRanges(opts.breaks ?? [], contentHeight, sliceHeight);
+  return ranges.map((range, index) => {
+    const pageContentHeight = Math.max(1, range.endY - range.offsetY);
+    const fitted = chooseCopyImageLayout({ contentHeight: pageContentHeight, wide: opts.wide });
+    const canvasHeight = Math.min(
+      Math.max(fitted.canvasHeight, pageContentHeight + COPY_IMAGE_PADDING * 2),
+      COPY_IMAGE_MAX_HEIGHT,
+    );
+    return {
+      canvasWidth,
+      canvasHeight,
+      contentWidth,
+      scale: 1,
+      ratio: canvasHeight === pageCanvasHeight ? "9:16" : fitted.ratio,
+      padded: canvasHeight > pageContentHeight + COPY_IMAGE_PADDING * 2,
+      scaled: false,
       index,
-      pageCount,
-      offsetY,
-    });
+      pageCount: ranges.length,
+      offsetY: range.offsetY,
+      endY: range.endY,
+    };
+  });
+}
+
+export function planPageRanges(
+  breaks: ContentBreakBox[],
+  contentHeight: number,
+  pageInnerHeight: number,
+): { offsetY: number; endY: number }[] {
+  const height = Math.max(1, Math.ceil(contentHeight));
+  const limit = Math.max(1, Math.floor(pageInnerHeight));
+  const boxes = normalizeBreakBoxes(breaks.length ? breaks : fallbackLineBoxes(height), height);
+  const ranges: { offsetY: number; endY: number }[] = [];
+  let offsetY = 0;
+  let guard = 0;
+  while (offsetY < height && guard < 500) {
+    guard += 1;
+    const remainingBoxes = boxes.some((box) => box.bottom > offsetY + 0.5);
+    if (!remainingBoxes) {
+      if (ranges.length) ranges[ranges.length - 1]!.endY = height;
+      else ranges.push({ offsetY, endY: height });
+      break;
+    }
+    const pageLimit = offsetY + limit;
+    let endY = offsetY;
+    for (const box of boxes) {
+      if (box.bottom <= offsetY + 0.5) continue;
+      if (box.top < offsetY - 0.5) {
+        endY = Math.max(endY, Math.min(height, Math.ceil(box.bottom)));
+        continue;
+      }
+      if (box.bottom <= pageLimit + 0.5) {
+        endY = Math.max(endY, Math.ceil(box.bottom));
+        continue;
+      }
+      break;
+    }
+    if (endY <= offsetY) {
+      const next = boxes.find((box) => box.bottom > offsetY + 0.5);
+      endY = next ? Math.min(height, Math.ceil(next.bottom)) : height;
+    }
+    endY = Math.min(height, Math.max(endY, offsetY + 1));
+    ranges.push({ offsetY, endY });
+    offsetY = endY;
   }
-  return pages;
+  if (!ranges.length) ranges.push({ offsetY: 0, endY: height });
+  const last = ranges[ranges.length - 1];
+  if (last && last.endY < height) {
+    const trailing = boxes.some((box) => box.bottom > last.endY + 0.5);
+    if (!trailing || height - last.endY < 8) last.endY = height;
+    else ranges.push({ offsetY: last.endY, endY: height });
+  }
+  return ranges;
+}
+
+export function lineCrossesPageBoundary(
+  breaks: ContentBreakBox[],
+  pages: { offsetY: number; endY: number }[],
+): boolean {
+  for (const page of pages) {
+    if (page.endY <= page.offsetY) return true;
+    for (const box of breaks) {
+      const startsOnPage = box.top >= page.offsetY - 0.5 && box.top < page.endY - 0.5;
+      if (startsOnPage && box.bottom > page.endY + 0.5) return true;
+    }
+  }
+  return false;
+}
+
+function fallbackLineBoxes(contentHeight: number): ContentBreakBox[] {
+  const boxes: ContentBreakBox[] = [];
+  for (let top = 0; top < contentHeight; top += 24) {
+    boxes.push({ top, bottom: Math.min(contentHeight, top + 20) });
+  }
+  return boxes;
+}
+
+function normalizeBreakBoxes(breaks: ContentBreakBox[], contentHeight: number): ContentBreakBox[] {
+  return breaks
+    .map((box) => ({
+      top: Math.max(0, box.top),
+      bottom: Math.min(contentHeight, Math.max(box.top, box.bottom)),
+    }))
+    .filter((box) => box.bottom > box.top)
+    .sort((a, b) => a.top - b.top || a.bottom - b.bottom);
 }
 
 export function clipboardFailureMessage(error: unknown, fallback: string): string {

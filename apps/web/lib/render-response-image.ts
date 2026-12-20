@@ -45,6 +45,7 @@ export async function renderResponsePng(answer: HTMLElement): Promise<RenderedRe
     const pages = planCopyImagePages({
       contentHeight,
       wide: contentWidth === COPY_IMAGE_WIDE,
+      breaks: collectBreakBoxes(clone),
     });
 
     const blobs: Blob[] = [];
@@ -85,11 +86,15 @@ function buildCard(clone: HTMLElement, contentWidth: number): HTMLDivElement {
   card.style.padding = `${COPY_IMAGE_PADDING}px`;
   card.style.background = COPY_IMAGE_BACKGROUND;
   card.style.color = "#1c1915";
+  const clip = document.createElement("div");
+  clip.className = "copy-capture-clip";
+  clip.style.overflow = "hidden";
   const frame = document.createElement("div");
   frame.className = "copy-capture-frame";
   frame.style.width = `${contentWidth}px`;
   frame.appendChild(clone);
-  card.appendChild(frame);
+  clip.appendChild(frame);
+  card.appendChild(clip);
   return card;
 }
 
@@ -100,14 +105,18 @@ function applyPageLayout(card: HTMLDivElement, clone: HTMLElement, page: CopyIma
   card.style.display = "flex";
   card.style.alignItems = "flex-start";
   card.style.justifyContent = "center";
+  const clip = card.querySelector<HTMLElement>(".copy-capture-clip");
   const frame = card.querySelector<HTMLElement>(".copy-capture-frame");
-  if (!frame) return;
+  if (!clip || !frame) return;
+  clip.style.width = `${page.contentWidth}px`;
+  clip.style.height = `${Math.max(1, (page.endY - page.offsetY) * page.scale)}px`;
   frame.style.width = `${page.contentWidth}px`;
   const transforms = [`translateY(${-page.offsetY * page.scale}px)`];
   if (page.scale !== 1) transforms.push(`scale(${page.scale})`);
   frame.style.transform = transforms.join(" ");
-  frame.style.transformOrigin = "top center";
+  frame.style.transformOrigin = "top left";
   clone.style.width = "100%";
+  clone.style.transform = "";
 }
 
 async function captureCard(card: HTMLElement, page: CopyImagePage, warmFonts: boolean): Promise<Blob> {
@@ -123,6 +132,54 @@ async function captureCard(card: HTMLElement, page: CopyImagePage, warmFonts: bo
   const blob = await domToBlob(card, options);
   await assertRenderedPng(blob, page);
   return blob;
+}
+
+const UNBREAKABLE = "pre, tr, .katex-display, hr";
+const LINE_BLOCKS = "p, h1, h2, h3, h4, h5, h6, li, blockquote";
+
+export function collectBreakBoxes(root: HTMLElement): { top: number; bottom: number }[] {
+  const rootTop = root.getBoundingClientRect().top;
+  const boxes: { top: number; bottom: number }[] = [];
+  const unbreakable = [...root.querySelectorAll<HTMLElement>(UNBREAKABLE)];
+  for (const node of unbreakable) {
+    boxes.push(relativeBox(node.getBoundingClientRect(), rootTop));
+  }
+  for (const node of root.querySelectorAll<HTMLElement>(LINE_BLOCKS)) {
+    if (node.closest(UNBREAKABLE)) continue;
+    if (node.matches("li") && node.querySelector("p, pre, table, .katex-display")) continue;
+    const lines = lineBoxes(node, rootTop);
+    if (lines.length) boxes.push(...lines);
+    else boxes.push(relativeBox(node.getBoundingClientRect(), rootTop));
+  }
+  if (!boxes.length) {
+    boxes.push({ top: 0, bottom: Math.max(1, root.scrollHeight) });
+  }
+  return boxes;
+}
+
+function lineBoxes(node: HTMLElement, rootTop: number): { top: number; bottom: number }[] {
+  const range = node.ownerDocument.createRange();
+  range.selectNodeContents(node);
+  const rects = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+  const lines: { top: number; bottom: number }[] = [];
+  for (const rect of rects) {
+    const box = relativeBox(rect, rootTop);
+    const current = lines[lines.length - 1];
+    if (current && Math.abs(current.top - box.top) < 3) {
+      current.top = Math.min(current.top, box.top);
+      current.bottom = Math.max(current.bottom, box.bottom);
+    } else {
+      lines.push(box);
+    }
+  }
+  return lines;
+}
+
+function relativeBox(rect: DOMRect, rootTop: number): { top: number; bottom: number } {
+  return {
+    top: rect.top - rootTop,
+    bottom: rect.bottom - rootTop,
+  };
 }
 
 async function assertRenderedPng(blob: Blob | null, page: CopyImagePage): Promise<void> {
@@ -144,8 +201,8 @@ async function assertRenderedPng(blob: Blob | null, page: CopyImagePage): Promis
       throw new Error("The response image did not match the planned size.");
     }
     const canvas = document.createElement("canvas");
-    canvas.width = Math.min(bitmap.width, 64);
-    canvas.height = Math.min(bitmap.height, 64);
+    canvas.width = 96;
+    canvas.height = 96;
     const context = canvas.getContext("2d");
     if (!context) return;
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);

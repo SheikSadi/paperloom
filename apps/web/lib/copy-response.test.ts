@@ -15,7 +15,9 @@ import {
   copyImageExceedsSafeCanvas,
   imageCopyFeedback,
   markdownForCopy,
+  lineCrossesPageBoundary,
   planCopyImagePages,
+  planPageRanges,
   pngFileFromBlob,
   prefersTouchImageFallback,
   serializeAnswerHtml,
@@ -116,7 +118,11 @@ test("very long responses keep a readable scale and cap the canvas height", () =
 
 test("answers taller than the readable canvas split into page-sized images", () => {
   const tooTall = Math.ceil(COPY_IMAGE_MAX_HEIGHT / COPY_IMAGE_MIN_SCALE) + 80;
-  const pages = planCopyImagePages({ contentHeight: tooTall });
+  const breaks = [];
+  for (let top = 0; top < tooTall; top += 28) {
+    breaks.push({ top, bottom: Math.min(tooTall, top + 22) });
+  }
+  const pages = planCopyImagePages({ contentHeight: tooTall, breaks });
   assert.ok(pages.length > 1);
   for (const page of pages) {
     assert.ok(page.scale >= COPY_IMAGE_MIN_SCALE);
@@ -125,6 +131,30 @@ test("answers taller than the readable canvas split into page-sized images", () 
   }
   assert.equal(pages[0]?.offsetY, 0);
   assert.ok((pages[1]?.offsetY ?? 0) > 0);
+});
+
+test("page breaks snap to line boxes and never split a line", () => {
+  const breaks = [];
+  for (let top = 0; top < 420; top += 28) {
+    breaks.push({ top, bottom: top + 22 });
+  }
+  const pages = planPageRanges(breaks, 420, 90);
+  assert.ok(pages.length > 1);
+  assert.equal(lineCrossesPageBoundary(breaks, pages), false);
+  assert.equal(pages[0]?.offsetY, 0);
+  assert.equal(pages[pages.length - 1]?.endY, 420);
+  for (let i = 1; i < pages.length; i += 1) {
+    assert.equal(pages[i]?.offsetY, pages[i - 1]?.endY);
+  }
+  for (const page of pages) {
+    for (const box of breaks) {
+      const overlaps = box.top < page.endY && box.bottom > page.offsetY;
+      if (overlaps) {
+        assert.ok(box.top >= page.offsetY - 0.5);
+        assert.ok(box.bottom <= page.endY + 0.5);
+      }
+    }
+  }
 });
 
 test("clipboard permission errors map to a clear message", () => {

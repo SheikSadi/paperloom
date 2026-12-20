@@ -4,10 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   answerPlainText,
   clipboardFailureMessage,
-  downloadBlob,
   imageCopyFeedback,
   markdownForCopy,
   serializeAnswerHtml,
+  writeClipboardPng,
   writeClipboardPngPromise,
   writeClipboardRichText,
   writeClipboardText,
@@ -123,12 +123,9 @@ export function CopyResponseActions({
         replaceDownloads(rendered.blobs);
         let copiedFirst = false;
         try {
-          copiedFirst = (await writeClipboardPngPromise(Promise.resolve(first))) === "copied";
+          copiedFirst = (await writeClipboardPng(first)) === "copied";
         } catch {
           copiedFirst = false;
-        }
-        for (const [index, blob] of rendered.blobs.entries()) {
-          downloadBlob(blob, `paperloom-response-${index + 1}.png`);
         }
         flash(
           mode,
