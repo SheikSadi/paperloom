@@ -36,15 +36,20 @@ export default async function OpenGraphImage() {
             padding: "0 72px",
           }}
         >
-          <svg width="196" height="196" viewBox="0 0 32 32">
-            <rect width="32" height="32" rx="8" fill="#1d5c4d" />
+          <svg width="196" height="196" viewBox="0 0 64 64">
+            <rect width="64" height="64" rx="8" fill="#0e1621" />
+            <circle cx="32" cy="13.4" r="2.15" fill="#c1a05d" />
             <path
-              d="M8 10h16M8 16h16M8 22h9"
+              d="M11.8 47.9 L30.1 19.5 L32 21.6 L33.9 19.5 L52.2 47.9 L43.6 47.9 L32 26.6 L20.4 47.9 Z"
+              fill="#fefefe"
+            />
+            <path
+              d="M24.2 35.6h15.6M24.2 39.4h15.6M24.2 43.2h9.4"
               stroke="#f6f1e7"
-              strokeWidth="1.7"
+              strokeWidth="1.45"
               strokeLinecap="round"
             />
-            <circle cx="23.2" cy="22" r="2.1" fill="#e7b6a6" />
+            <rect x="19" y="53.3" width="26" height="0.85" fill="#c1a05d" />
           </svg>
           <div
             style={{
@@ -70,7 +75,7 @@ export default async function OpenGraphImage() {
                 fontFamily: "Outfit",
                 fontSize: 40,
                 lineHeight: 1.2,
-                color: "#1d5c4d",
+                color: "#0e1621",
               }}
             >
               Your research assistant
