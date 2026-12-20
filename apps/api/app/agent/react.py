@@ -5,6 +5,7 @@ and forgets the process-local loop when the response ends. Provider credentials
 are read per request and are never written to logs.
 """
 
+import base64
 import json
 import re
 from collections.abc import AsyncIterator
@@ -18,14 +19,21 @@ from app.agent.tools import dispatch_tool, tool_specs_for
 from app.models import MessageRecord, PaperRecord
 
 MAX_STEPS = 6
+STEP_LIMIT_PAUSE = (
+    "I paused after using my steps. The work above is saved. "
+    "Continue to keep going from this progress."
+)
+CONTINUE_MESSAGE = "Continue"
 _CITATION = re.compile(r"\[p\.\s*(\d+)\]", re.IGNORECASE)
+_SIGNATURE_KEY = "__b64__"
 
 SYSTEM_PROMPT = """You are PaperLoom, a research reading assistant sitting beside one paper.
 Answer from the paper first. Use get_paper_pages and search_paper before you claim what the paper says.
 Cite paper pages inline as [p. N], where N is the 1-indexed page number returned by the tools.
 Never invent a page number. If the paper does not say it, say so.
 web_search and x_search are for context outside the paper. Label those sources as outside the paper and do not give them [p. N] citations.
-Keep answers tight and specific."""
+Keep answers tight and specific.
+If a previous turn paused at the step limit, use the saved tool results and finish the answer. Repeat a search or page read only when a needed result is missing."""
 
 
 def _messages_for_client(messages: list[dict[str, Any]], provider: str) -> list[dict[str, Any]]:
@@ -55,6 +63,72 @@ def extract_citations(text: str) -> list[int]:
     return pages
 
 
+def encode_signature(value: Any) -> Any:
+    """Store Gemini thought signatures as JSON-safe base64."""
+
+    if isinstance(value, bytes):
+        return {_SIGNATURE_KEY: base64.b64encode(value).decode("ascii")}
+    return value
+
+
+def decode_signature(value: Any) -> Any:
+    if isinstance(value, dict) and _SIGNATURE_KEY in value:
+        try:
+            return base64.b64decode(str(value[_SIGNATURE_KEY]))
+        except (ValueError, TypeError):
+            return None
+    return value
+
+
+def encode_thought_parts(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    encoded: list[dict[str, Any]] = []
+    for part in parts:
+        item = dict(part)
+        if "thought_signature" in item:
+            item["thought_signature"] = encode_signature(item["thought_signature"])
+        encoded.append(item)
+    return encoded
+
+
+def decode_thought_parts(parts: Any) -> list[dict[str, Any]]:
+    decoded: list[dict[str, Any]] = []
+    if not isinstance(parts, list):
+        return decoded
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        item = dict(part)
+        if "thought_signature" in item:
+            signature = decode_signature(item["thought_signature"])
+            if signature is None:
+                item.pop("thought_signature", None)
+            else:
+                item["thought_signature"] = signature
+        decoded.append(item)
+    return decoded
+
+
+def is_step_limit_pause(message: MessageRecord) -> bool:
+    """True when a turn stopped at MAX_STEPS, including legacy empty saves."""
+
+    if message.role != "assistant":
+        return False
+    text = message.content.strip()
+    if text == STEP_LIMIT_PAUSE:
+        return True
+    return not text and bool(message.tool_trace)
+
+
+def public_tool_trace(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop replay-only Gemini fields before a thread is sent to the browser."""
+
+    hidden = {"thought_signature", "thought_parts", "step"}
+    cleaned: list[dict[str, Any]] = []
+    for item in trace:
+        cleaned.append({key: value for key, value in item.items() if key not in hidden})
+    return cleaned
+
+
 def _system_message(paper: PaperRecord, memory_markdown: str | None = None) -> dict[str, str]:
     authors = ", ".join(paper.authors[:12]) or "Unknown"
     abstract = (paper.abstract or "").strip()
@@ -71,6 +145,79 @@ def _system_message(paper: PaperRecord, memory_markdown: str | None = None) -> d
     if memory_markdown is not None:
         body = f"{body}\n\n{memory_prompt_block(memory_markdown)}"
     return {"role": "system", "content": body}
+
+
+def _replay_tool_trace(messages: list[dict[str, Any]], trace: list[dict[str, Any]]) -> None:
+    """Rebuild assistant tool calls and tool results from a saved trace."""
+
+    groups: dict[int, list[dict[str, Any]]] = {}
+    order: list[int] = []
+    for index, item in enumerate(trace):
+        raw_step = item.get("step")
+        step = raw_step if isinstance(raw_step, int) else index
+        if step not in groups:
+            groups[step] = []
+            order.append(step)
+        groups[step].append(item)
+
+    for step in order:
+        calls = groups[step]
+        message_calls: list[dict[str, Any]] = []
+        thought_parts: list[dict[str, Any]] = []
+        for offset, item in enumerate(calls):
+            call_id = str(item.get("id") or f"replay_{step}_{offset}")
+            args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            payload: dict[str, Any] = {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": str(item.get("tool") or ""),
+                    "arguments": json.dumps(args),
+                },
+            }
+            signature = decode_signature(item.get("thought_signature"))
+            if signature is not None:
+                payload["thought_signature"] = signature
+            message_calls.append(payload)
+            if not thought_parts:
+                thought_parts = decode_thought_parts(item.get("thought_parts"))
+        assistant_message: dict[str, Any] = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": message_calls,
+        }
+        if thought_parts:
+            assistant_message["thought_parts"] = thought_parts
+        messages.append(assistant_message)
+        for offset, item in enumerate(calls):
+            call_id = str(item.get("id") or f"replay_{step}_{offset}")
+            result = item.get("result")
+            if result is None:
+                result = {}
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": json.dumps(result)[:12000],
+                }
+            )
+
+
+def history_messages(history: list[MessageRecord]) -> list[dict[str, Any]]:
+    """Turn stored thread rows into ReAct messages, replaying paused tool work."""
+
+    messages: list[dict[str, Any]] = []
+    for item in history[-20:]:
+        if item.role == "user" and item.content.strip():
+            messages.append({"role": "user", "content": item.content})
+            continue
+        if item.role != "assistant":
+            continue
+        if is_step_limit_pause(item):
+            _replay_tool_trace(messages, item.tool_trace)
+        if item.content.strip():
+            messages.append({"role": "assistant", "content": item.content})
+    return messages
 
 
 async def iter_react_events(
@@ -101,9 +248,7 @@ async def iter_react_events(
     messages: list[dict[str, Any]] = [
         _system_message(paper, memory_markdown if memory_enabled else None)
     ]
-    for item in history[-20:]:
-        if item.role in {"user", "assistant"} and item.content.strip():
-            messages.append({"role": item.role, "content": item.content})
+    messages.extend(history_messages(history))
     messages.append({"role": "user", "content": user_message})
 
     assistant_parts: list[str] = []
@@ -122,6 +267,7 @@ async def iter_react_events(
         reported_out = output_tokens
         return {"input_tokens": delta_in, "output_tokens": delta_out}
 
+    finished = False
     for step in range(MAX_STEPS):
         text_parts: list[str] = []
         thought_parts: list[dict[str, Any]] = []
@@ -190,6 +336,7 @@ async def iter_react_events(
 
         ordered = [tool_acc[index] for index in sorted(tool_acc)]
         if not ordered:
+            finished = True
             break
 
         message_calls = []
@@ -215,17 +362,26 @@ async def iter_react_events(
         if thought_parts:
             assistant_message["thought_parts"] = thought_parts
         messages.append(assistant_message)
-        for tool_call in ordered:
+        encoded_thoughts = encode_thought_parts(thought_parts) if thought_parts else []
+        for index, tool_call in enumerate(ordered):
             try:
                 parsed = json.loads(tool_call["arguments"] or "{}")
             except json.JSONDecodeError:
                 parsed = {}
             if not isinstance(parsed, dict):
                 parsed = {}
-            yield (
-                "tool_start",
-                {"id": tool_call["id"], "tool": tool_call["name"], "args": parsed},
-            )
+            start_payload: dict[str, Any] = {
+                "id": tool_call["id"],
+                "tool": tool_call["name"],
+                "args": parsed,
+                "step": step,
+            }
+            signature = encode_signature(tool_call.get("thought_signature"))
+            if signature is not None:
+                start_payload["thought_signature"] = signature
+            if index == 0 and encoded_thoughts:
+                start_payload["thought_parts"] = encoded_thoughts
+            yield ("tool_start", start_payload)
             result = await dispatch_tool(
                 tool_call["name"],
                 parsed,
@@ -246,6 +402,10 @@ async def iter_react_events(
                     "content": json.dumps(result)[:12000],
                 }
             )
+
+    if not finished:
+        assistant_parts.append(STEP_LIMIT_PAUSE)
+        yield "token", {"text": STEP_LIMIT_PAUSE}
 
     text = "".join(assistant_parts)
     pending = _unreported_usage()

@@ -3,9 +3,15 @@ from types import SimpleNamespace
 import pytest
 
 from app.adapters.local import LocalDatabase, LocalStore
-from app.agent.react import extract_citations, iter_react_events
+from app.agent.react import (
+    MAX_STEPS,
+    STEP_LIMIT_PAUSE,
+    extract_citations,
+    history_messages,
+    iter_react_events,
+)
 from app.agent.tools import UNCONFIGURED_EXA, UNCONFIGURED_X, dispatch_tool
-from app.models import ChunkRecord, PageRecord, PaperRecord
+from app.models import ChunkRecord, MessageRecord, PageRecord, PaperRecord
 
 
 class _Stream:
@@ -241,3 +247,154 @@ async def test_missing_api_key_and_gemini_stub_do_not_call_a_model(paper_store) 
 
 def test_extract_citations_is_stable() -> None:
     assert extract_citations("See [p. 2] and again [p. 2], then [p. 14].") == [2, 14]
+
+
+def _search_round(call_id: str) -> list:
+    return [
+        _chunk(
+            tool_calls=[
+                _tool(
+                    0,
+                    call_id,
+                    "search_paper",
+                    '{"query":"attention","top_k":3}',
+                )
+            ]
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_react_pauses_when_every_step_is_a_tool_call(paper_store) -> None:
+    store, paper = paper_store
+    rounds = [_search_round(f"call_{index}") for index in range(MAX_STEPS)]
+    client = _Client(rounds)
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="How is Barzakh different?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    assert len(client.chat.completions.calls) == MAX_STEPS
+    assert sum(1 for name, _data in events if name == "tool_result") == MAX_STEPS
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert text == STEP_LIMIT_PAUSE
+    starts = [data for name, data in events if name == "tool_start"]
+    assert [item["step"] for item in starts] == list(range(MAX_STEPS))
+    assert events[-1][0] == "citations"
+
+
+@pytest.mark.asyncio
+async def test_react_continue_replays_saved_tool_progress(paper_store) -> None:
+    store, paper = paper_store
+    history = [
+        MessageRecord(
+            id="m_userpause0000001",
+            thread_id="t_pause0000000001",
+            role="user",
+            content="How is Barzakh different?",
+            created_at="2026-01-01T00:00:00+00:00",
+        ),
+        MessageRecord(
+            id="m_asstpause0000001",
+            thread_id="t_pause0000000001",
+            role="assistant",
+            content=STEP_LIMIT_PAUSE,
+            created_at="2026-01-01T00:00:01+00:00",
+            tool_trace=[
+                {
+                    "id": "call_saved",
+                    "tool": "search_paper",
+                    "args": {"query": "attention", "top_k": 3},
+                    "result": {"hits": [{"page": 1, "text": "self-attention"}]},
+                    "status": "done",
+                    "step": 0,
+                }
+            ],
+        ),
+    ]
+    replayed = history_messages(history)
+    assert any(item.get("role") == "tool" and "self-attention" in str(item.get("content")) for item in replayed)
+
+    client = _Client([[_chunk(content="Barzakh is an isthmus between two realms [p. 1].")]])
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=history,
+            user_message="Continue",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    sent = client.chat.completions.calls[0]["messages"]
+    assert any(item.get("role") == "tool" and "self-attention" in str(item.get("content")) for item in sent)
+    assert any(item.get("role") == "assistant" and item.get("content") == STEP_LIMIT_PAUSE for item in sent)
+    assert sent[-1] == {"role": "user", "content": "Continue"}
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert text == "Barzakh is an isthmus between two realms [p. 1]."
+    assert STEP_LIMIT_PAUSE not in text
+
+
+@pytest.mark.asyncio
+async def test_legacy_empty_pause_still_replays_tool_results(paper_store) -> None:
+    store, paper = paper_store
+    history = [
+        MessageRecord(
+            id="m_userlegacy000001",
+            thread_id="t_legacy000000001",
+            role="user",
+            content="How is Barzakh different?",
+            created_at="2026-01-01T00:00:00+00:00",
+        ),
+        MessageRecord(
+            id="m_asstlegacy000001",
+            thread_id="t_legacy000000001",
+            role="assistant",
+            content="",
+            created_at="2026-01-01T00:00:01+00:00",
+            tool_trace=[
+                {
+                    "id": "call_legacy",
+                    "tool": "get_paper_pages",
+                    "args": {"start_page": 1, "end_page": 1},
+                    "result": {"pages": [{"page": 1, "text": "Transformers replace recurrence with self-attention."}]},
+                    "status": "done",
+                }
+            ],
+        ),
+    ]
+    client = _Client([[_chunk(content="The page says transformers replace recurrence [p. 1].")]])
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=history,
+            user_message="Continue",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+        )
+    ]
+    sent = client.chat.completions.calls[0]["messages"]
+    assert any(
+        item.get("role") == "tool" and "Transformers replace recurrence" in str(item.get("content"))
+        for item in sent
+    )
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "transformers replace recurrence" in text.lower()
