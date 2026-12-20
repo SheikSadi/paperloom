@@ -33,6 +33,12 @@ class ChatIn(BaseModel):
     thread_id: str | None = None
 
 
+class SuggestionIn(BaseModel):
+    paper_id: str
+    kind: str = Field(pattern="^(opening|followup)$")
+    thread_id: str | None = None
+
+
 def sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
@@ -230,6 +236,8 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
                 )
             )
         history = await services.store.list_messages(thread_id)
+        memory = await services.store.get_memory()
+        memory_enabled = bool(memory.personalization)
         # A failed turn can leave the same user line at the end of the thread.
         # Reloading or retrying must not persist that line a second time.
         if history and history[-1].role == "user" and history[-1].content == body.message:
@@ -285,6 +293,8 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             provider=provider,
             exa_key=exa_key,
             x_token=x_token,
+            memory_markdown=memory.markdown if memory_enabled else None,
+            memory_enabled=memory_enabled,
         ):
             if event == "usage":
                 # Record the step before any token from it is written to the client.
@@ -394,6 +404,21 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/agent/suggestions")
+async def suggestions(body: SuggestionIn, services: Services = Depends(get_services)) -> dict[str, Any]:
+    paper = await services.store.get_paper(body.paper_id)
+    if paper is None:
+        raise HTTPException(status_code=404, detail="Paper not found.")
+    from app.agent.suggestions import generate_suggestions
+
+    return await generate_suggestions(
+        services,
+        paper=paper,
+        kind=body.kind,
+        thread_id=body.thread_id,
     )
 
 

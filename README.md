@@ -53,7 +53,8 @@ API_URL=http://localhost:8000 pnpm dev
 - Paste an arXiv id or URL (`arxiv.org/abs/…`, `arxiv.org/pdf/…`, `alphaxiv.org/…`) or search arXiv.
 - Drop a PDF (50 MB limit). Text is extracted per page with PyMuPDF and indexed in SQLite FTS5.
 - Highlight a passage and choose **Ask PaperLoom**. The quote is attached to the next message.
-- Watch the assistant call `search_paper`, `get_paper_pages`, `web_search`, and `x_search`. Click `[p. N]` to move the PDF.
+- Watch the assistant call `search_paper`, `get_paper_pages`, `web_search`, `x_search`, and `update_user_memory`. Click `[p. N]` to move the PDF.
+- Keep a Markdown memory of research interests, background, and goals. Edit it in **Settings**. On a new thread the sidebar offers three suggested questions from that memory and the paper's first page; after each answer it offers two follow-ups. Tap a pill to send it. Turn **Personalization** off in the sidebar or Settings to skip suggestion calls, memory injection, and assistant memory updates. Chat still works. On the hosted desk those extra model calls go through the credit ledger and the `$1` managed spend cap. They do not consume a daily free chat turn, but they are refused when that quota is already exhausted and the account has no credits. `STORAGE=local` has no sign-in, so memory belongs to the install. Saving memory does not change the personalization toggle. Concurrent memory edits are rejected until the latest revision is loaded.
 - Save an OpenAI-compatible `base_url`, `api_key`, and `model`. **Run smoke test** checks `GET /models`, then a one-token completion. On the hosted desk, private, loopback, and link-local addresses (including `169.254.169.254`) are refused before any request. Local desks may use Ollama on `localhost` or `host.docker.internal`. API keys are not logged.
 - The hosted desk caps free managed Vertex / Gemini spend at `$1.00` and hard-blocks at 90% (`$0.90`) when the account has `$0` paid credits, per account and across all accounts. A positive paid credit balance lifts that free-tier ceiling so later turns settle against purchased credits. Bring-your-own keys and `STORAGE=local` are not blocked by that ceiling. Buy credits from Settings with Polar.sh (card / Apple Pay) or bKash / Nagad.
 
@@ -75,12 +76,12 @@ browser
 
 | Adapter | Local behavior |
 | --- | --- |
-| `Store` | SQLite at `./data/paperloom.db` (papers, pages, FTS5 chunks, optional cosine, threads, messages, cache) |
+| `Store` | SQLite at `./data/paperloom.db` (papers, pages, FTS5 chunks, optional cosine, threads, messages, cache, desk memory) |
 | `BlobCache` | `./data/papers/{paper_id}/paper.pdf` |
 | `KeyVault` | SQLite settings, then `.env` / process environment |
 | `BillingLedger` | `NoOpBillingLedger` — unlimited local usage, in-memory summary for Settings |
 
-`STORAGE=gcp` uses Firestore, a shared GCS paper cache, and Cloud KMS envelope encryption. Google client libraries are imported only inside those methods, and only after the factory selects GCP. `STORAGE=local` does not import them and does not require Google sign-in. On Cloud Run the web service sends a Google identity token to the API and a short-lived HMAC user assertion (`X-PaperLoom-User-Token`) so every Firestore read is scoped to the signed-in uid. Gemini 3.8 Flash and Gemini 4 Hydrogen are the managed models on Vertex AI `global`; an OpenAI-compatible base URL still works as bring-your-own.
+`STORAGE=gcp` uses Firestore, a shared GCS paper cache, and Cloud KMS envelope encryption. Google client libraries are imported only inside those methods, and only after the factory selects GCP. `STORAGE=local` does not import them and does not require Google sign-in. On Cloud Run the web service sends a Google identity token to the API and a short-lived HMAC user assertion (`X-PaperLoom-User-Token`) so every Firestore read is scoped to the signed-in uid. Memory lives at `users/{uid}/memory/profile` on the hosted desk and in the local `user_memory` table for the single local install. Gemini 3.8 Flash and Gemini 4 Hydrogen are the managed models on Vertex AI `global`; an OpenAI-compatible base URL still works as bring-your-own.
 
 The assistant loop is stateless: each request loads the thread from the store, streams Server-Sent Events (`tool_start`, `tool_result`, `token`, `citations`, `done`, `error`), and exits. Local mode still refuses `provider=gemini`. The hosted desk calls Vertex Gemini and records `input_tokens` and `output_tokens`.
 

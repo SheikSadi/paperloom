@@ -13,7 +13,8 @@ from typing import Any
 from app.adapters.base import Store
 from app.agent.llm import log_upstream_llm_failure
 from app.agent.providers import GeminiManagedProvider
-from app.agent.tools import TOOL_SPECS, dispatch_tool
+from app.agent.memory import memory_prompt_block
+from app.agent.tools import dispatch_tool, tool_specs_for
 from app.models import MessageRecord, PaperRecord
 
 MAX_STEPS = 6
@@ -54,7 +55,7 @@ def extract_citations(text: str) -> list[int]:
     return pages
 
 
-def _system_message(paper: PaperRecord) -> dict[str, str]:
+def _system_message(paper: PaperRecord, memory_markdown: str | None = None) -> dict[str, str]:
     authors = ", ".join(paper.authors[:12]) or "Unknown"
     abstract = (paper.abstract or "").strip()
     if len(abstract) > 1500:
@@ -67,6 +68,8 @@ def _system_message(paper: PaperRecord) -> dict[str, str]:
         f"Pages: {paper.page_count}\n"
         f"Abstract: {abstract or '(none)'}"
     )
+    if memory_markdown is not None:
+        body = f"{body}\n\n{memory_prompt_block(memory_markdown)}"
     return {"role": "system", "content": body}
 
 
@@ -81,6 +84,8 @@ async def iter_react_events(
     provider: str,
     exa_key: str | None,
     x_token: str | None,
+    memory_markdown: str | None = None,
+    memory_enabled: bool = False,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     if provider.strip().lower() == "gemini" and client is None:
         yield "error", {"message": GeminiManagedProvider().refuse_message()}
@@ -92,7 +97,10 @@ async def iter_react_events(
         )
         return
 
-    messages: list[dict[str, Any]] = [_system_message(paper)]
+    tools = tool_specs_for(memory_enabled=memory_enabled)
+    messages: list[dict[str, Any]] = [
+        _system_message(paper, memory_markdown if memory_enabled else None)
+    ]
     for item in history[-20:]:
         if item.role in {"user", "assistant"} and item.content.strip():
             messages.append({"role": item.role, "content": item.content})
@@ -122,7 +130,7 @@ async def iter_react_events(
             stream = await client.chat.completions.create(
                 model=model,
                 messages=_messages_for_client(messages, provider),
-                tools=TOOL_SPECS,
+                tools=tools,
                 stream=True,
                 temperature=0.2,
             )
@@ -225,6 +233,7 @@ async def iter_react_events(
                 paper_id=paper.id,
                 exa_key=exa_key,
                 x_token=x_token,
+                memory_enabled=memory_enabled,
             )
             yield (
                 "tool_result",

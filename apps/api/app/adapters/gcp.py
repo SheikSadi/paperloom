@@ -14,7 +14,8 @@ Layout:
   users/{uid}/credit_reservations/{reservation_id}
   users/{uid}/credit_ledger/{entry_id}
   users/{uid}/topup_requests/{request_id}
-  users/{uid}/cache/{digest}
+      users/{uid}/memory/profile
+      users/{uid}/cache/{digest}
   billing_webhook_events/{idempotency_key}
   platform/managed_spend
   platform/managed_spend/holds/{hold_id}
@@ -47,6 +48,7 @@ from app.billing.secrets import is_configured_secret
 from app.clock import utcnow, utcnow_iso
 from app.models import (
     ChunkRecord,
+    MemoryRecord,
     MessageRecord,
     PageRecord,
     PaperRecord,
@@ -973,6 +975,73 @@ class FirestoreStore:
             _cache_path(uid, key),
             {"key": key, "value": value, "expires_at": expires.isoformat()},
         )
+
+    async def get_memory(self) -> MemoryRecord:
+        uid = await self._touch_user()
+        data = await self.backend.get(f"users/{uid}/memory/profile")
+        if not data:
+            return MemoryRecord(markdown="", personalization=True, updated_at="")
+        personalization = data.get("personalization")
+        return MemoryRecord(
+            markdown=str(data.get("markdown") or ""),
+            personalization=True if personalization is None else bool(personalization),
+            updated_at=str(data.get("updated_at") or ""),
+            revision=int(data.get("revision") or 0),
+            previous_markdown=str(data.get("previous_markdown") or ""),
+        )
+
+    async def put_memory(
+        self,
+        *,
+        markdown: str | None = None,
+        personalization: bool | None = None,
+        expected_revision: int | None = None,
+    ) -> MemoryRecord:
+        from app.agent.memory import MemoryConflict
+
+        uid = await self._touch_user()
+        path = f"users/{uid}/memory/profile"
+
+        async def op(txn: Any) -> MemoryRecord:
+            data = await txn.get(path) or {}
+            personalization_now = data.get("personalization")
+            current = MemoryRecord(
+                markdown=str(data.get("markdown") or ""),
+                personalization=True if personalization_now is None else bool(personalization_now),
+                updated_at=str(data.get("updated_at") or ""),
+                revision=int(data.get("revision") or 0),
+                previous_markdown=str(data.get("previous_markdown") or ""),
+            )
+            if expected_revision is not None and int(expected_revision) != current.revision:
+                raise MemoryConflict(current)
+            next_markdown = current.markdown if markdown is None else markdown
+            next_personalization = (
+                current.personalization if personalization is None else bool(personalization)
+            )
+            markdown_changed = markdown is not None and next_markdown != current.markdown
+            next_revision = current.revision + 1 if markdown_changed else current.revision
+            previous = current.markdown if markdown_changed else current.previous_markdown
+            updated_at = self.clock().replace(microsecond=0).isoformat()
+            txn.set(
+                path,
+                {
+                    "markdown": next_markdown,
+                    "personalization": next_personalization,
+                    "updated_at": updated_at,
+                    "revision": next_revision,
+                    "previous_markdown": previous,
+                    "uid": uid,
+                },
+            )
+            return MemoryRecord(
+                markdown=next_markdown,
+                personalization=next_personalization,
+                updated_at=updated_at,
+                revision=next_revision,
+                previous_markdown=previous,
+            )
+
+        return await self.backend.transaction(op)
 
 
 def _cache_path(uid: str, key: str) -> str:

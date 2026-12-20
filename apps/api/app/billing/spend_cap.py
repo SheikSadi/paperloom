@@ -24,6 +24,7 @@ from app.billing.errors import BillingError
 from app.agent.react import MAX_STEPS
 from app.billing.metering import (
     estimate_smoke_microusd,
+    estimate_suggestion_microusd,
     prices_from_settings,
     token_cost_microusd,
     tool_cost_microusd,
@@ -242,13 +243,21 @@ def snapshot_for_settings(settings: object, state: dict[str, Any] | None) -> dic
     }
 
 
-def estimate_managed_hold_microusd(settings: object, model: str, *, smoke: bool = False) -> int:
+def estimate_managed_hold_microusd(
+    settings: object,
+    model: str,
+    *,
+    smoke: bool = False,
+    suggestion: bool = False,
+) -> int:
     """Worst-case managed turn cost, including thinking tokens and tool fees."""
 
     margin = int(getattr(settings, "managed_margin_pct", 25))
     prices = prices_from_settings(settings)
     if smoke:
         return max(1, estimate_smoke_microusd(model, margin_pct=margin, prices=prices))
+    if suggestion:
+        return max(1, estimate_suggestion_microusd(model, margin_pct=margin, prices=prices))
     steps = max(1, int(MAX_STEPS))
     max_output = max(1, int(getattr(settings, "gemini_max_output_tokens", 4096)))
     thinking_budget = max_output
@@ -297,7 +306,12 @@ async def open_managed_spend_hold(
     if settings is None or reserve is None:
         raise_unavailable()
     uid = require_uid()
-    amount = estimate_managed_hold_microusd(settings, model, smoke=kind == "managed_smoke")
+    amount = estimate_managed_hold_microusd(
+        settings,
+        model,
+        smoke=kind == "managed_smoke",
+        suggestion=kind == "managed_suggestion",
+    )
     from uuid import uuid4
 
     hold_id = f"s_{uuid4().hex[:16]}"

@@ -509,12 +509,21 @@ class ManagedGeminiClient:
             await result
 
 
-def managed_gemini_client(settings: Any, model: str | None) -> ManagedGeminiClient:
+def managed_gemini_client(
+    settings: Any,
+    model: str | None,
+    *,
+    max_output_tokens: int | None = None,
+) -> ManagedGeminiClient:
     provider = ManagedGeminiProvider(
         project=settings.gcp_project,
         location=vertex_location_of(settings),
         model=model or settings.gemini_model,
-        max_output_tokens=getattr(settings, "gemini_max_output_tokens", 4096),
+        max_output_tokens=(
+            max_output_tokens
+            if max_output_tokens is not None
+            else getattr(settings, "gemini_max_output_tokens", 4096)
+        ),
     )
     return ManagedGeminiClient(provider)
 
