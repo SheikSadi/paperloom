@@ -34,7 +34,7 @@ export function PlainCitedText({
   onJump: (page: number) => void;
 }) {
   return (
-    <div className="answer font-display text-[1.05rem] leading-7">
+    <div className="answer font-display text-[1.05rem] leading-7" data-answer-root="">
       {splitCitations(text).map((segment, index) =>
         segment.type === "cite" ? (
           <CiteButton key={`${segment.page}-${index}`} page={segment.page} label={segment.label} onJump={onJump} />
@@ -79,7 +79,7 @@ export function CitedText({
   const fallback = <PlainCitedText text={text} onJump={onJump} />;
   return (
     <MarkdownGuard text={text} fallback={fallback}>
-      <div className="answer font-display text-[1.05rem] leading-7">
+      <div className="answer font-display text-[1.05rem] leading-7" data-answer-root="">
         <Markdown
           skipHtml
           remarkPlugins={[remarkGfm, remarkMath]}
