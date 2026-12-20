@@ -20,7 +20,8 @@ from app.agent.llm import (
     smoke_managed_gemini,
     vertex_location_of,
 )
-from app.agent.react import iter_react_events
+from app.agent.react import STEP_LIMIT_PAUSE, encode_signature, iter_react_events
+from app.models import MessageRecord
 from app.config import Settings
 from app.models import ChunkRecord, PageRecord, PaperRecord
 from app.security.redact import install_redaction
@@ -455,6 +456,71 @@ async def test_multi_round_tool_loop_keeps_each_thought_signature(tmp_path) -> N
         if "function_call" in part
     ]
     assert signatures == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_continue_after_pause_reemits_saved_thought_signature(tmp_path) -> None:
+    database, store, paper = await _paper_store(tmp_path)
+    signature = b"paused-round-sig"
+    models = _Models([_gemini_response(text="Self-attention replaces recurrence [p. 1].")])
+    shim = ManagedGeminiClient(
+        ManagedGeminiProvider(
+            project="sheiksadi-dev",
+            location="global",
+            model="gemini-3.8-flash",
+            client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+        )
+    )
+    history = [
+        MessageRecord(
+            id="m_usergemini000001",
+            thread_id="t_gemini000000001",
+            role="user",
+            content="Find the claim.",
+            created_at="2026-01-01T00:00:00+00:00",
+        ),
+        MessageRecord(
+            id="m_asstgemini000001",
+            thread_id="t_gemini000000001",
+            role="assistant",
+            content=STEP_LIMIT_PAUSE,
+            created_at="2026-01-01T00:00:01+00:00",
+            tool_trace=[
+                {
+                    "id": "call_paused",
+                    "tool": "search_paper",
+                    "args": {"query": "attention"},
+                    "result": {"hits": [{"page": 1, "text": "Self-attention replaces recurrence."}]},
+                    "status": "done",
+                    "step": 0,
+                    "thought_signature": encode_signature(signature),
+                }
+            ],
+        ),
+    ]
+    try:
+        events = [
+            event
+            async for event in iter_react_events(
+                store=store,
+                paper=paper,
+                history=history,
+                user_message="Continue",
+                client=shim,
+                model=shim.model,
+                provider="gemini",
+                exa_key=None,
+                x_token=None,
+            )
+        ]
+    finally:
+        await database.close()
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Self-attention replaces recurrence" in text
+    function_part = next(part for part in _model_parts(models.calls[0]["contents"]) if "function_call" in part)
+    assert function_part["thought_signature"] == signature
+    user_turns = [item for item in models.calls[0]["contents"] if item.get("role") == "user"]
+    assert any("function_response" in part for turn in user_turns for part in turn["parts"])
 
 
 @pytest.mark.asyncio

@@ -61,6 +61,12 @@ def _merge_trace(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             merged[tool_id]["status"] = "done"
         if item.get("args"):
             merged[tool_id]["args"] = item["args"]
+        if "step" in item:
+            merged[tool_id]["step"] = item["step"]
+        if item.get("thought_signature") is not None:
+            merged[tool_id]["thought_signature"] = item["thought_signature"]
+        if item.get("thought_parts"):
+            merged[tool_id]["thought_parts"] = item["thought_parts"]
     return [merged[tool_id] for tool_id in order]
 
 
