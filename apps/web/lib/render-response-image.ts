@@ -52,6 +52,7 @@ function prepareCaptureClone(clone: HTMLElement): void {
     const chip = clone.ownerDocument.createElement("span");
     chip.className = "cite";
     chip.textContent = button.textContent;
+    chip.style.whiteSpace = "nowrap";
     button.replaceWith(chip);
   });
   clone.querySelectorAll<HTMLElement>(".answer-table, .katex-display, pre").forEach((node) => {

@@ -115,7 +115,7 @@ export function CopyResponseActions({
               type="button"
               className={`copy-action${isCopied ? " is-copied" : ""}`}
               title={TITLES[mode]}
-              aria-label={isCopied ? `${LABELS[mode]} copied` : TITLES[mode]}
+              aria-label={isCopied ? `${LABELS[mode]}, copied` : LABELS[mode]}
               disabled={busy !== null}
               onClick={() => {
                 void run(mode);

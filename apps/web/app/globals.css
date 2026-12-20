@@ -51,6 +51,7 @@ textarea {
   letter-spacing: 0.01em;
   line-height: 1.5;
   vertical-align: baseline;
+  white-space: nowrap;
 }
 
 .cite:hover {

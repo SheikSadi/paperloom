@@ -325,7 +325,7 @@ function inlineAnswerStyles(root: HTMLElement): void {
   root.querySelectorAll(".cite").forEach((node) => {
     setStyle(
       node,
-      "display: inline-block; margin: 0 0.15rem; padding: 0 0.35rem; border-radius: 999px; background: #f3e2da; color: #a33b24; font-size: 0.78em; font-weight: 600;",
+      "display: inline-block; margin: 0 0.15rem; padding: 0 0.35rem; border-radius: 999px; background: #f3e2da; color: #a33b24; font-size: 0.78em; font-weight: 600; white-space: nowrap;",
     );
   });
 }
