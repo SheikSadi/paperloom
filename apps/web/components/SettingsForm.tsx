@@ -34,6 +34,7 @@ export function SettingsForm() {
   const [memory, setMemory] = useState("");
   const [memoryRevision, setMemoryRevision] = useState(0);
   const [previousMemory, setPreviousMemory] = useState("");
+  const [conflictMarkdown, setConflictMarkdown] = useState<string | null>(null);
   const [memoryMax, setMemoryMax] = useState(8000);
   const [personalization, setPersonalization] = useState(true);
   const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
@@ -81,19 +82,20 @@ export function SettingsForm() {
       setMemoryRevision(view.revision || 0);
       setPreviousMemory(view.previous_markdown || "");
       setPersonalization(view.personalization);
+      setConflictMarkdown(null);
       setMemoryNotice("Memory saved.");
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         try {
           const latest = await api<MemoryView>("/api/memory");
-          setMemory(latest.markdown);
+          setConflictMarkdown(latest.markdown);
           setMemoryRevision(latest.revision || 0);
           setPreviousMemory(latest.previous_markdown || "");
           setPersonalization(latest.personalization);
         } catch {
-          /* Keep the conflict message if reload fails. */
+          /* Keep the draft if the latest version cannot be loaded. */
         }
-        setMemoryError("Memory changed elsewhere. Reloaded the latest version.");
+        setMemoryError("Memory changed elsewhere. Your draft is still below. Choose which version to save.");
         return;
       }
       setMemoryError(err instanceof Error ? err.message : "Could not save memory.");
@@ -461,6 +463,24 @@ export function SettingsForm() {
               spellCheck={false}
             />
           </label>
+          {conflictMarkdown !== null ? (
+            <div className="mt-3 rounded-xl border border-line bg-room px-3 py-3 text-sm">
+              <p className="font-medium">Saved version</p>
+              <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs">{conflictMarkdown || "(empty)"}</pre>
+              <button
+                type="button"
+                className="mt-3 min-h-11 rounded-full border border-line px-4 py-2 text-sm"
+                onClick={() => {
+                  setMemory(conflictMarkdown);
+                  setConflictMarkdown(null);
+                  setMemoryError(null);
+                  setMemoryNotice("Loaded the saved version. Your previous draft was replaced.");
+                }}
+              >
+                Use saved version
+              </button>
+            </div>
+          ) : null}
           <div className="mt-4 flex flex-wrap items-center gap-3">
             <button
               type="button"

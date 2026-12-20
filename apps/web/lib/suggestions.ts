@@ -1,7 +1,22 @@
 const followupInflight = new Map<string, Promise<string[]>>();
 
-export function followupCacheKey(threadId: string, messageId: string): string {
-  return `paperloom:followups:${threadId}:${messageId}`;
+export function followupContentKey(content: string): string {
+  const text = content.trim();
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16);
+}
+
+/** Stable across the temporary stream id and the saved message id for the same answer. */
+export function followupCacheKey(threadId: string, answerIndex: number, content: string): string {
+  return `paperloom:followups:${threadId}:${answerIndex}:${followupContentKey(content)}`;
+}
+
+export function followupAnswerIndex(messages: { role: string; content: string }[]): number {
+  return messages.filter((message) => message.role === "assistant" && message.content.trim()).length;
 }
 
 export function readFollowupCache(key: string): string[] | null {

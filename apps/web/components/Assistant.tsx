@@ -10,7 +10,7 @@ import { QuestionPills } from "@/components/QuestionPills";
 import { api, ApiError, isRecord, streamChat } from "@/lib/api";
 import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
 import { isManagedCapCode } from "@/lib/managed-cap";
-import { asQuestions, followupCacheKey, loadFollowupsOnce } from "@/lib/suggestions";
+import { asQuestions, followupAnswerIndex, followupCacheKey, loadFollowupsOnce } from "@/lib/suggestions";
 import type { ChatMessage, MemoryView, Quote, SuggestionView, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -108,15 +108,18 @@ export function Assistant({
   }, [paperId, personalization, memoryReady, streaming, messages.length]);
 
   const lastMessage = messages[messages.length - 1];
-  const followupMessageId =
-    lastMessage && lastMessage.role === "assistant" && lastMessage.content.trim() ? lastMessage.id : null;
+  const followupContent =
+    lastMessage && lastMessage.role === "assistant" && lastMessage.content.trim()
+      ? lastMessage.content.trim()
+      : null;
+  const followupIndex = followupContent ? followupAnswerIndex(messages) : 0;
 
   useEffect(() => {
-    if (!memoryReady || !personalization || streaming || !threadId || !followupMessageId) {
+    if (!memoryReady || !personalization || streaming || !threadId || !followupContent) {
       setFollowups([]);
       return;
     }
-    const key = followupCacheKey(threadId, followupMessageId);
+    const key = followupCacheKey(threadId, followupIndex, followupContent);
     let cancelled = false;
     void loadFollowupsOnce(key, async () => {
       const view = await api<SuggestionView>("/api/agent/suggestions", {
@@ -134,7 +137,7 @@ export function Assistant({
     return () => {
       cancelled = true;
     };
-  }, [paperId, threadId, personalization, memoryReady, streaming, followupMessageId]);
+  }, [paperId, threadId, personalization, memoryReady, streaming, followupContent, followupIndex]);
 
   async function setPersonalizationEnabled(next: boolean) {
     setPersonalization(next);
