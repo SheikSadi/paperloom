@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
   answerPlainText,
+  clipboardFailureMessage,
+  downloadBlob,
   imageCopyFeedback,
   markdownForCopy,
   serializeAnswerHtml,
@@ -14,6 +16,12 @@ import {
 import { renderResponsePng } from "@/lib/render-response-image";
 
 type CopyMode = "md" | "image" | "rich";
+
+type DownloadItem = {
+  url: string;
+  filename: string;
+  label: string;
+};
 
 const LABELS: Record<CopyMode, string> = {
   md: "Copy as MD",
@@ -38,7 +46,9 @@ export function CopyResponseActions({
   const [copied, setCopied] = useState<CopyMode | null>(null);
   const [feedback, setFeedback] = useState<CopyFeedback | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const resetTimer = useRef<number | null>(null);
+  const buttonRefs = useRef<Partial<Record<CopyMode, HTMLButtonElement | null>>>({});
 
   useEffect(() => {
     return () => {
@@ -49,8 +59,9 @@ export function CopyResponseActions({
   useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      for (const item of downloads) URL.revokeObjectURL(item.url);
     };
-  }, [previewUrl]);
+  }, [previewUrl, downloads]);
 
   function flash(mode: CopyMode, next: CopyFeedback, hold = false) {
     setCopied(next.tone === "ok" ? mode : null);
@@ -61,6 +72,17 @@ export function CopyResponseActions({
       setCopied(null);
       setFeedback(null);
     }, 2200);
+  }
+
+  function replaceDownloads(blobs: Blob[]) {
+    setDownloads((current) => {
+      for (const item of current) URL.revokeObjectURL(item.url);
+      return blobs.map((blob, index) => ({
+        url: URL.createObjectURL(blob),
+        filename: blobs.length === 1 ? "paperloom-response.png" : `paperloom-response-${index + 1}.png`,
+        label: blobs.length === 1 ? "Download PNG" : `Download page ${index + 1}`,
+      }));
+    });
   }
 
   async function run(mode: CopyMode) {
@@ -93,26 +115,65 @@ export function CopyResponseActions({
         return;
       }
 
-      const blobPromise = renderResponsePng(answer).then((result) => result.blob);
+      const rendered = await renderResponsePng(answer);
+      const first = rendered.blobs[0];
+      if (!first) throw new Error("Could not render the response image.");
+
+      if (rendered.blobs.length > 1) {
+        replaceDownloads(rendered.blobs);
+        let copiedFirst = false;
+        try {
+          copiedFirst = (await writeClipboardPngPromise(Promise.resolve(first))) === "copied";
+        } catch {
+          copiedFirst = false;
+        }
+        for (const [index, blob] of rendered.blobs.entries()) {
+          downloadBlob(blob, `paperloom-response-${index + 1}.png`);
+        }
+        flash(
+          mode,
+          {
+            tone: "warn",
+            message: copiedFirst
+              ? `This answer is too long for one readable image. Page 1 of ${rendered.blobs.length} was copied; download every page below.`
+              : `This answer is too long for one readable image. Download the ${rendered.blobs.length} pages below.`,
+          },
+          true,
+        );
+        return;
+      }
+
+      const blobPromise = Promise.resolve(first);
       const result = await writeClipboardPngPromise(blobPromise);
-      if (result === "preview") {
-        const blob = await blobPromise;
-        setPreviewUrl((current) => {
-          if (current) URL.revokeObjectURL(current);
-          return URL.createObjectURL(blob);
-        });
-      } else {
+      if (result === "copied" || result === "shared") {
+        replaceDownloads([]);
         setPreviewUrl((current) => {
           if (current) URL.revokeObjectURL(current);
           return null;
         });
+      } else {
+        replaceDownloads([first]);
+        if (result === "preview") {
+          setPreviewUrl((current) => {
+            if (current) URL.revokeObjectURL(current);
+            return URL.createObjectURL(first);
+          });
+        } else {
+          setPreviewUrl((current) => {
+            if (current) URL.revokeObjectURL(current);
+            return null;
+          });
+        }
       }
-      flash(mode, imageCopyFeedback(result), result === "preview");
+      flash(mode, imageCopyFeedback(result), result === "preview" || result === "downloaded");
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Copy failed.";
-      flash(mode, { tone: "error", message });
+      flash(mode, {
+        tone: "error",
+        message: clipboardFailureMessage(error, error instanceof Error ? error.message : "Copy failed."),
+      });
     } finally {
       setBusy(null);
+      buttonRefs.current[mode]?.focus();
     }
   }
 
@@ -125,12 +186,16 @@ export function CopyResponseActions({
           return (
             <button
               key={mode}
+              ref={(node) => {
+                buttonRefs.current[mode] = node;
+              }}
               type="button"
               className={`copy-action${isCopied ? " is-copied" : ""}`}
               title={TITLES[mode]}
               aria-label={isCopied ? `${LABELS[mode]}, copied` : LABELS[mode]}
-              disabled={busy !== null}
+              aria-disabled={busy !== null}
               onClick={() => {
+                if (busy) return;
                 void run(mode);
               }}
             >
@@ -142,6 +207,15 @@ export function CopyResponseActions({
       <p className={`copy-feedback${feedback ? ` is-${feedback.tone}` : ""}`} aria-live="polite">
         {feedback?.message ?? ""}
       </p>
+      {downloads.length ? (
+        <div className="copy-download-row">
+          {downloads.map((item) => (
+            <a key={item.url} className="copy-action" href={item.url} download={item.filename}>
+              {item.label}
+            </a>
+          ))}
+        </div>
+      ) : null}
       {previewUrl ? (
         <figure className="copy-image-preview">
           <img src={previewUrl} alt="Rendered assistant response" />

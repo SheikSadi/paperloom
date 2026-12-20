@@ -10,9 +10,12 @@ import {
   answerPlainText,
   canSharePngFile,
   chooseCopyImageLayout,
+  clipboardFailureMessage,
   clipboardHtmlDocument,
+  copyImageExceedsSafeCanvas,
   imageCopyFeedback,
   markdownForCopy,
+  planCopyImagePages,
   pngFileFromBlob,
   prefersTouchImageFallback,
   serializeAnswerHtml,
@@ -108,7 +111,28 @@ test("very long responses keep a readable scale and cap the canvas height", () =
   assert.equal(layout.ratio, "tall");
   assert.equal(layout.scaled, true);
   assert.ok(layout.canvasHeight <= COPY_IMAGE_MAX_HEIGHT);
-  assert.ok(layout.scale <= COPY_IMAGE_MIN_SCALE);
+  assert.equal(layout.scale, COPY_IMAGE_MIN_SCALE);
+});
+
+test("answers taller than the readable canvas split into page-sized images", () => {
+  const tooTall = Math.ceil(COPY_IMAGE_MAX_HEIGHT / COPY_IMAGE_MIN_SCALE) + 80;
+  const pages = planCopyImagePages({ contentHeight: tooTall });
+  assert.ok(pages.length > 1);
+  for (const page of pages) {
+    assert.ok(page.scale >= COPY_IMAGE_MIN_SCALE);
+    assert.ok(page.canvasHeight <= COPY_IMAGE_MAX_HEIGHT);
+    assert.equal(copyImageExceedsSafeCanvas(page), false);
+  }
+  assert.equal(pages[0]?.offsetY, 0);
+  assert.ok((pages[1]?.offsetY ?? 0) > 0);
+});
+
+test("clipboard permission errors map to a clear message", () => {
+  const denied = new DOMException("Write permission denied.", "NotAllowedError");
+  assert.equal(
+    clipboardFailureMessage(denied, "Could not copy."),
+    "Clipboard permission was denied. Allow clipboard access and try again.",
+  );
 });
 
 test("plain text keeps citation labels and drops hidden KaTeX mathml", () => {
@@ -149,7 +173,8 @@ test("touch layouts prefer a share or preview fallback for image copy", () => {
 test("image copy feedback explains mobile share, download, and preview fallbacks", () => {
   assert.equal(imageCopyFeedback("copied").message, "Copied image");
   assert.match(imageCopyFeedback("shared").message, /share sheet/);
-  assert.match(imageCopyFeedback("downloaded").message, /downloaded/);
+  assert.match(imageCopyFeedback("downloaded").message, /Download PNG/);
+  assert.match(imageCopyFeedback("split").message, /too long/);
   assert.match(imageCopyFeedback("preview").message, /Long-press/);
 });
 
@@ -167,6 +192,7 @@ test("rich HTML keeps tables, citations, and safe links", () => {
       <table><thead><tr><th>Head</th><th>Dim</th></tr></thead><tbody><tr><td>1</td><td>64</td></tr></tbody></table>
       <p><a href="https://arxiv.org/abs/1706.03762">paper</a> <a href="javascript:alert(1)">bad</a></p>
       <script>alert(1)</script>
+      <iframe src="https://evil.example"></iframe>
     </div>
   `);
   const html = serializeAnswerHtml(root);
@@ -177,6 +203,7 @@ test("rich HTML keeps tables, citations, and safe links", () => {
   assert.match(html, /href="https:\/\/arxiv.org\/abs\/1706.03762"/);
   assert.equal(html.includes("javascript:"), false);
   assert.equal(html.includes("<script"), false);
+  assert.equal(html.includes("<iframe"), false);
   assert.equal(html.includes("<button"), false);
   assert.match(clipboardHtmlDocument(html), /StartFragment/);
 });

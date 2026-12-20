@@ -18,4 +18,6 @@ test("copy actions expose three labeled buttons for a completed response", () =>
   assert.match(html, /title="Copy a PNG of the rendered response"/);
   assert.match(html, /title="Copy formatted text for documents"/);
   assert.match(html, /aria-live="polite"/);
+  assert.equal(/\sdisabled=/.test(html), false);
+  assert.match(html, /aria-disabled="false"/);
 });

@@ -1,14 +1,22 @@
 import { domToBlob } from "modern-screenshot";
 import {
   COPY_IMAGE_BACKGROUND,
+  COPY_IMAGE_MAX_DEVICE_PX,
   COPY_IMAGE_PADDING,
+  COPY_IMAGE_PIXEL_RATIO,
   COPY_IMAGE_WIDE,
   COPY_IMAGE_WIDTH,
-  chooseCopyImageLayout,
-  type CopyImageLayout,
+  copyImageExceedsSafeCanvas,
+  planCopyImagePages,
+  type CopyImagePage,
 } from "./copy-response";
 
-export async function renderResponsePng(answer: HTMLElement): Promise<{ blob: Blob; layout: CopyImageLayout }> {
+export type RenderedResponsePages = {
+  blobs: Blob[];
+  pages: CopyImagePage[];
+};
+
+export async function renderResponsePng(answer: HTMLElement): Promise<RenderedResponsePages> {
   if (typeof document === "undefined") {
     throw new Error("Image copy is only available in the browser.");
   }
@@ -34,14 +42,22 @@ export async function renderResponsePng(answer: HTMLElement): Promise<{ blob: Bl
     }
 
     const contentHeight = Math.max(card.scrollHeight - COPY_IMAGE_PADDING * 2, clone.scrollHeight);
-    const layout = chooseCopyImageLayout({
+    const pages = planCopyImagePages({
       contentHeight,
       wide: contentWidth === COPY_IMAGE_WIDE,
     });
-    applyLayout(card, clone, layout);
 
-    const blob = await captureCard(card, layout);
-    return { blob, layout };
+    const blobs: Blob[] = [];
+    let warmed = false;
+    for (const page of pages) {
+      if (copyImageExceedsSafeCanvas(page)) {
+        throw new Error("The response image is too large for this browser.");
+      }
+      applyPageLayout(card, clone, page);
+      blobs.push(await captureCard(card, page, !warmed));
+      warmed = true;
+    }
+    return { blobs, pages };
   } finally {
     host.remove();
   }
@@ -77,35 +93,72 @@ function buildCard(clone: HTMLElement, contentWidth: number): HTMLDivElement {
   return card;
 }
 
-function applyLayout(card: HTMLDivElement, clone: HTMLElement, layout: CopyImageLayout): void {
-  card.style.width = `${layout.canvasWidth}px`;
-  card.style.height = `${layout.canvasHeight}px`;
+function applyPageLayout(card: HTMLDivElement, clone: HTMLElement, page: CopyImagePage): void {
+  card.style.width = `${page.canvasWidth}px`;
+  card.style.height = `${page.canvasHeight}px`;
   card.style.overflow = "hidden";
   card.style.display = "flex";
   card.style.alignItems = "flex-start";
   card.style.justifyContent = "center";
   const frame = card.querySelector<HTMLElement>(".copy-capture-frame");
   if (!frame) return;
-  frame.style.width = `${layout.contentWidth}px`;
-  if (layout.scale !== 1) {
-    frame.style.transform = `scale(${layout.scale})`;
-    frame.style.transformOrigin = "top center";
-  }
+  frame.style.width = `${page.contentWidth}px`;
+  const transforms = [`translateY(${-page.offsetY * page.scale}px)`];
+  if (page.scale !== 1) transforms.push(`scale(${page.scale})`);
+  frame.style.transform = transforms.join(" ");
+  frame.style.transformOrigin = "top center";
   clone.style.width = "100%";
 }
 
-async function captureCard(card: HTMLElement, layout: CopyImageLayout): Promise<Blob> {
+async function captureCard(card: HTMLElement, page: CopyImagePage, warmFonts: boolean): Promise<Blob> {
   const options = {
     backgroundColor: COPY_IMAGE_BACKGROUND,
-    width: layout.canvasWidth,
-    height: layout.canvasHeight,
-    scale: 2,
+    width: page.canvasWidth,
+    height: page.canvasHeight,
+    scale: COPY_IMAGE_PIXEL_RATIO,
+    maximumCanvasSize: COPY_IMAGE_MAX_DEVICE_PX,
     font: { preferredFormat: "woff2" as const },
   };
-  await domToBlob(card, options);
+  if (warmFonts) await domToBlob(card, options);
   const blob = await domToBlob(card, options);
-  if (!blob || blob.size === 0) {
+  await assertRenderedPng(blob, page);
+  return blob;
+}
+
+async function assertRenderedPng(blob: Blob | null, page: CopyImagePage): Promise<void> {
+  if (!blob || blob.size < 32) {
     throw new Error("Could not render the response image.");
   }
-  return blob;
+  if (typeof createImageBitmap !== "function") return;
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const expectedWidth = page.canvasWidth * COPY_IMAGE_PIXEL_RATIO;
+    const expectedHeight = page.canvasHeight * COPY_IMAGE_PIXEL_RATIO;
+    if (bitmap.width < 8 || bitmap.height < 8) {
+      throw new Error("The response image came out blank.");
+    }
+    if (bitmap.width > COPY_IMAGE_MAX_DEVICE_PX || bitmap.height > COPY_IMAGE_MAX_DEVICE_PX) {
+      throw new Error("The response image is too large for this browser.");
+    }
+    if (Math.abs(bitmap.width - expectedWidth) > 4 || Math.abs(bitmap.height - expectedHeight) > 4) {
+      throw new Error("The response image did not match the planned size.");
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(bitmap.width, 64);
+    canvas.height = Math.min(bitmap.height, 64);
+    const context = canvas.getContext("2d");
+    if (!context) return;
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    let varied = false;
+    for (let i = 4; i < pixels.length; i += 4) {
+      if (pixels[i] !== pixels[0] || pixels[i + 1] !== pixels[1] || pixels[i + 2] !== pixels[2]) {
+        varied = true;
+        break;
+      }
+    }
+    if (!varied) throw new Error("The response image came out blank.");
+  } finally {
+    bitmap.close();
+  }
 }

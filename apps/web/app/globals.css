@@ -261,7 +261,7 @@ textarea {
   white-space: nowrap;
 }
 
-.copy-action:hover:not(:disabled) {
+.copy-action:hover:not([aria-disabled="true"]) {
   color: var(--ink);
   border-color: var(--pine);
 }
@@ -271,9 +271,21 @@ textarea {
   outline-offset: 2px;
 }
 
-.copy-action:disabled {
+.copy-action[aria-disabled="true"] {
   opacity: 0.7;
   cursor: wait;
+}
+
+.copy-download-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+  max-width: 100%;
+}
+
+a.copy-action {
+  text-decoration: none;
 }
 
 .copy-action.is-copied {

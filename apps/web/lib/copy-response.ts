@@ -4,7 +4,9 @@ export const COPY_IMAGE_WIDTH = 720;
 export const COPY_IMAGE_WIDE = 880;
 export const COPY_IMAGE_PADDING = 28;
 export const COPY_IMAGE_MIN_SCALE = 0.68;
-export const COPY_IMAGE_MAX_HEIGHT = 3200;
+export const COPY_IMAGE_PIXEL_RATIO = 2;
+export const COPY_IMAGE_MAX_DEVICE_PX = 4096;
+export const COPY_IMAGE_MAX_HEIGHT = Math.floor(COPY_IMAGE_MAX_DEVICE_PX / COPY_IMAGE_PIXEL_RATIO);
 export const COPY_IMAGE_BACKGROUND = "#f6f1e7";
 
 export const COPY_IMAGE_RATIOS = [
@@ -28,14 +30,73 @@ export type CopyImageLayout = {
   scaled: boolean;
 };
 
+export type CopyImagePage = CopyImageLayout & {
+  index: number;
+  pageCount: number;
+  offsetY: number;
+};
+
 export type CopyFeedback = {
   tone: "ok" | "warn" | "error";
   message: string;
 };
 
-export type ImageCopyResult = "copied" | "shared" | "downloaded" | "preview";
+export type ImageCopyResult = "copied" | "shared" | "downloaded" | "preview" | "split";
 
-const DROP_TAGS = new Set(["script", "style", "iframe", "object", "embed", "link", "meta", "noscript"]);
+const ALLOWED_TAGS = new Set([
+  "a",
+  "b",
+  "blockquote",
+  "br",
+  "code",
+  "div",
+  "em",
+  "g",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "hr",
+  "i",
+  "li",
+  "line",
+  "ol",
+  "p",
+  "path",
+  "pre",
+  "rect",
+  "span",
+  "strong",
+  "sub",
+  "sup",
+  "svg",
+  "table",
+  "tbody",
+  "td",
+  "th",
+  "thead",
+  "tr",
+  "ul",
+]);
+
+const ALLOWED_ATTRS = new Set([
+  "aria-hidden",
+  "class",
+  "colspan",
+  "d",
+  "fill",
+  "height",
+  "href",
+  "role",
+  "rowspan",
+  "stroke",
+  "style",
+  "viewbox",
+  "width",
+  "xmlns",
+]);
 
 export function shouldShowAssistantCopy(opts: {
   role: string;
@@ -105,27 +166,73 @@ export function chooseCopyImageLayout(opts: {
   }
 
   const readableHeight = Math.round(naturalHeight * COPY_IMAGE_MIN_SCALE);
-  if (readableHeight <= COPY_IMAGE_MAX_HEIGHT) {
-    return {
-      canvasWidth,
-      canvasHeight: readableHeight,
-      contentWidth,
-      scale: COPY_IMAGE_MIN_SCALE,
-      ratio: "tall",
-      padded: false,
-      scaled: true,
-    };
-  }
-
   return {
     canvasWidth,
-    canvasHeight: COPY_IMAGE_MAX_HEIGHT,
+    canvasHeight: Math.min(readableHeight, COPY_IMAGE_MAX_HEIGHT),
     contentWidth,
-    scale: COPY_IMAGE_MAX_HEIGHT / naturalHeight,
+    scale: COPY_IMAGE_MIN_SCALE,
     ratio: "tall",
     padded: false,
     scaled: true,
   };
+}
+
+export function copyImageExceedsSafeCanvas(layout: CopyImageLayout): boolean {
+  return (
+    layout.canvasWidth * COPY_IMAGE_PIXEL_RATIO > COPY_IMAGE_MAX_DEVICE_PX ||
+    layout.canvasHeight * COPY_IMAGE_PIXEL_RATIO > COPY_IMAGE_MAX_DEVICE_PX
+  );
+}
+
+export function planCopyImagePages(opts: { contentHeight: number; wide?: boolean }): CopyImagePage[] {
+  const contentHeight = Math.max(1, Math.ceil(opts.contentHeight));
+  const single = chooseCopyImageLayout({ contentHeight, wide: opts.wide });
+  const readableHeight = Math.round((contentHeight + COPY_IMAGE_PADDING * 2) * COPY_IMAGE_MIN_SCALE);
+  const needsSplit = readableHeight > COPY_IMAGE_MAX_HEIGHT || copyImageExceedsSafeCanvas(single);
+  if (!needsSplit) {
+    return [{ ...single, index: 0, pageCount: 1, offsetY: 0 }];
+  }
+
+  const contentWidth = opts.wide ? COPY_IMAGE_WIDE : COPY_IMAGE_WIDTH;
+  const canvasWidth = contentWidth + COPY_IMAGE_PADDING * 2;
+  const pageCanvasHeight = Math.min(Math.round((canvasWidth * 16) / 9), COPY_IMAGE_MAX_HEIGHT);
+  const sliceHeight = Math.max(1, pageCanvasHeight - COPY_IMAGE_PADDING * 2);
+  const pageCount = Math.max(1, Math.ceil(contentHeight / sliceHeight));
+  const pages: CopyImagePage[] = [];
+  for (let index = 0; index < pageCount; index += 1) {
+    const offsetY = index * sliceHeight;
+    const remaining = Math.max(1, contentHeight - offsetY);
+    const last = index === pageCount - 1;
+    const layout = last
+      ? chooseCopyImageLayout({ contentHeight: remaining, wide: opts.wide })
+      : {
+          canvasWidth,
+          canvasHeight: pageCanvasHeight,
+          contentWidth,
+          scale: 1,
+          ratio: "9:16" as const,
+          padded: false,
+          scaled: false,
+        };
+    pages.push({
+      ...layout,
+      canvasHeight: Math.min(layout.canvasHeight, COPY_IMAGE_MAX_HEIGHT),
+      scale: Math.max(layout.scale, COPY_IMAGE_MIN_SCALE),
+      index,
+      pageCount,
+      offsetY,
+    });
+  }
+  return pages;
+}
+
+export function clipboardFailureMessage(error: unknown, fallback: string): string {
+  const name = error instanceof DOMException || error instanceof Error ? error.name : "";
+  const message = error instanceof Error ? error.message : "";
+  if (name === "NotAllowedError" || /denied|not allowed|permission/i.test(message)) {
+    return "Clipboard permission was denied. Allow clipboard access and try again.";
+  }
+  return fallback;
 }
 
 export function answerPlainText(root: HTMLElement): string {
@@ -154,11 +261,15 @@ export function clipboardHtmlDocument(fragment: string): string {
 }
 
 export async function writeClipboardText(text: string): Promise<void> {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    fallbackCopyText(text);
+  } catch (error) {
+    throw new Error(clipboardFailureMessage(error, "Could not copy the Markdown."));
   }
-  fallbackCopyText(text);
 }
 
 export async function writeClipboardRichText(html: string, plain: string): Promise<"rich" | "plain"> {
@@ -186,8 +297,12 @@ export async function writeClipboardRichText(html: string, plain: string): Promi
       }
     }
   }
-  await writeClipboardText(plain);
-  return "plain";
+  try {
+    await writeClipboardText(plain);
+    return "plain";
+  } catch (error) {
+    throw new Error(clipboardFailureMessage(error, "Could not copy the formatted response."));
+  }
 }
 
 export function pngFileFromBlob(blob: Blob, filename = "paperloom-response.png"): File {
@@ -278,7 +393,16 @@ export function imageCopyFeedback(result: ImageCopyResult): CopyFeedback {
   if (result === "copied") return { tone: "ok", message: "Copied image" };
   if (result === "shared") return { tone: "ok", message: "Opened the share sheet for the image" };
   if (result === "downloaded") {
-    return { tone: "warn", message: "This browser could not copy the image, so the PNG was downloaded." };
+    return {
+      tone: "warn",
+      message: "This browser could not copy the image. Use Download PNG if the file did not save.",
+    };
+  }
+  if (result === "split") {
+    return {
+      tone: "warn",
+      message: "This answer is too long for one readable image. Page 1 was copied if the clipboard allowed it; download every page below.",
+    };
   }
   return {
     tone: "warn",
@@ -323,14 +447,17 @@ function prepareAnswerClone(clone: HTMLElement): void {
 
 function sanitizeTree(root: HTMLElement): void {
   for (const node of [...root.querySelectorAll("*")]) {
-    if (DROP_TAGS.has(node.tagName.toLowerCase())) node.remove();
+    const tag = node.tagName.toLowerCase();
+    if (!ALLOWED_TAGS.has(tag)) {
+      node.replaceWith(...node.childNodes);
+    }
   }
 
   const elements = [root, ...root.querySelectorAll("*")];
   for (const element of elements) {
     for (const attr of [...element.attributes]) {
       const name = attr.name.toLowerCase();
-      if (name.startsWith("on") || name === "srcdoc") {
+      if (!ALLOWED_ATTRS.has(name) || name.startsWith("on") || name === "srcdoc") {
         element.removeAttribute(attr.name);
         continue;
       }
@@ -338,9 +465,6 @@ function sanitizeTree(root: HTMLElement): void {
         const safe = safeHref(attr.value);
         if (!safe) element.removeAttribute("href");
         else element.setAttribute("href", safe);
-      }
-      if (name === "src" && !attr.value.startsWith("data:")) {
-        element.removeAttribute("src");
       }
     }
   }
