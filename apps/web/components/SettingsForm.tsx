@@ -124,7 +124,16 @@ export function SettingsForm() {
   if (!hydrated) {
     return (
       <div className="min-h-dvh">
-        <TopBar trailing={<Link href="/">Desk</Link>} />
+        <TopBar
+          trailing={
+            <Link
+              href="/"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-1.5 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine"
+            >
+              Desk
+            </Link>
+          }
+        />
         <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 sm:px-8">
           <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
             <section className="rounded-2xl border border-line bg-sheet p-6 shadow-sheet" aria-busy="true">
@@ -156,7 +165,16 @@ export function SettingsForm() {
 
   return (
     <div className="min-h-dvh">
-      <TopBar trailing={<Link href="/">Desk</Link>} />
+      <TopBar
+        trailing={
+          <Link
+            href="/"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm px-1.5 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine"
+          >
+            Desk
+          </Link>
+        }
+      />
       <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 sm:px-8">
         <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
         <section id="byok" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
