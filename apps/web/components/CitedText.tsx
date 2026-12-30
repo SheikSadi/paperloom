@@ -29,13 +29,15 @@ function CiteButton({
 export function PlainCitedText({
   text,
   onJump,
+  pageCount,
 }: {
   text: string;
   onJump: (page: number) => void;
+  pageCount?: number;
 }) {
   return (
     <div className="answer font-display text-[1.05rem] leading-7" data-answer-root="">
-      {splitCitations(text).map((segment, index, segments) => {
+      {splitCitations(text, pageCount).map((segment, index, segments) => {
         if (segment.type === "cite") {
           const next = segments[index + 1];
           const punct =
@@ -87,11 +89,13 @@ class MarkdownGuard extends Component<
 export function CitedText({
   text,
   onJump,
+  pageCount,
 }: {
   text: string;
   onJump: (page: number) => void;
+  pageCount?: number;
 }) {
-  const fallback = <PlainCitedText text={text} onJump={onJump} />;
+  const fallback = <PlainCitedText text={text} onJump={onJump} pageCount={pageCount} />;
   return (
     <MarkdownGuard text={text} fallback={fallback}>
       <div className="answer font-display text-[1.05rem] leading-7" data-answer-root="">
@@ -100,7 +104,7 @@ export function CitedText({
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[
             rehypeKatex,
-            rehypeCitations,
+            [rehypeCitations, { pageCount }],
           ]}
           components={{
             a({ href, children }) {

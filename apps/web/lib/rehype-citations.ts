@@ -76,9 +76,9 @@ function keepCiteWithPunctuation(nodes: HastNode[]): HastNode[] {
   return kept;
 }
 
-function replaceText(node: HastNode): HastNode[] {
+function replaceText(node: HastNode, pageCount?: number): HastNode[] {
   if (node.type !== "text" || typeof node.value !== "string") return [node];
-  const segments = splitCitations(node.value);
+  const segments = splitCitations(node.value, pageCount);
   if (segments.length === 1 && segments[0]?.type === "text") return [node];
   return keepCiteWithPunctuation(
     segments.map((segment) =>
@@ -87,23 +87,24 @@ function replaceText(node: HastNode): HastNode[] {
   );
 }
 
-function walk(node: HastNode, skipped: boolean): void {
+function walk(node: HastNode, skipped: boolean, pageCount?: number): void {
   if (!node.children) return;
   const nextSkip = skipped || skipNode(node);
   const children: HastNode[] = [];
   for (const child of node.children) {
     if (!nextSkip && child.type === "text") {
-      children.push(...replaceText(child));
+      children.push(...replaceText(child, pageCount));
       continue;
     }
-    walk(child, nextSkip);
+    walk(child, nextSkip, pageCount);
     children.push(child);
   }
   node.children = children;
 }
 
-export function rehypeCitations() {
+export function rehypeCitations(options?: { pageCount?: number }) {
+  const pageCount = options?.pageCount;
   return (tree: HastNode) => {
-    walk(tree, false);
+    walk(tree, false, pageCount);
   };
 }

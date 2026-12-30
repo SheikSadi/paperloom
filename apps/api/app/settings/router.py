@@ -26,7 +26,14 @@ from app.settings.defaults import resolve_model, resolve_provider
 router = APIRouter(prefix="/settings", tags=["settings"])
 
 
-async def _finish_smoke(services: Services, uid: str, reservation_id: str, model: str, result: object | None) -> None:
+async def _finish_smoke(
+    services: Services,
+    uid: str,
+    reservation_id: str,
+    model: str,
+    result: object | None,
+    spend_hold_id: str | None = None,
+) -> None:
     """Settle a smoke hold even when the request task is cancelled."""
 
     async def _cleanup() -> None:
@@ -34,6 +41,8 @@ async def _finish_smoke(services: Services, uid: str, reservation_id: str, model
         output_tokens = int(getattr(result, "output_tokens", 0) or 0) if result is not None else 0
         ok = bool(getattr(result, "ok", False)) if result is not None else False
         if ok or input_tokens or output_tokens:
+            from app.billing.spend_cap import stored_hold_prices
+
             cost = actual_turn_microusd(
                 services,
                 model=model,
@@ -41,6 +50,7 @@ async def _finish_smoke(services: Services, uid: str, reservation_id: str, model
                 output_tokens=output_tokens,
                 web_calls=0,
                 x_calls=0,
+                prices=await stored_hold_prices(services, spend_hold_id, model),
             )
             if cost <= 0:
                 cost = 1
@@ -244,7 +254,7 @@ async def smoke_test(
             raise
         finally:
             if reservation_id:
-                await _finish_smoke(services, billing_uid, reservation_id, model, result)
+                await _finish_smoke(services, billing_uid, reservation_id, model, result, spend_hold_id)
         assert result is not None
         cost = 0
         if result.ok or result.input_tokens or result.output_tokens:

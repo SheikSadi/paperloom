@@ -409,6 +409,7 @@ class ManagedGeminiProvider:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
     ) -> GeminiResult:
         system, contents = _contents(messages)
         if not contents:
@@ -426,6 +427,8 @@ class ManagedGeminiProvider:
         declarations = _function_declarations(tools)
         if declarations:
             config["tools"] = [{"function_declarations": declarations}]
+            if (tool_choice or "").strip().lower() == "none":
+                config["tool_config"] = {"function_calling_config": {"mode": "NONE"}}
         try:
             response = await self._sdk().aio.models.generate_content(
                 model=self.model,
@@ -474,7 +477,11 @@ class _Completions:
         self._provider = provider
 
     async def create(self, **kwargs: Any) -> Any:
-        result = await self._provider.generate(kwargs.get("messages") or [], kwargs.get("tools"))
+        result = await self._provider.generate(
+            kwargs.get("messages") or [],
+            kwargs.get("tools"),
+            kwargs.get("tool_choice"),
+        )
         chunks: list[Any] = []
         if result.thought_parts:
             chunks.append(_chunk(thought_parts=result.thought_parts))

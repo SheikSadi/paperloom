@@ -58,9 +58,15 @@ def _messages_for_client(messages: list[dict[str, Any]], provider: str) -> list[
 
 
 def estimate_tokens(text: str) -> int:
-    """Conservative token count so a preload stays inside the reserved input budget."""
+    """Upper bound on tokens: a token covers at least one UTF-8 byte."""
 
-    return max(0, (len(text) + 2) // 3)
+    return len(text.encode("utf-8"))
+
+
+def tool_declaration_tokens(tools: list[dict[str, Any]] | None) -> int:
+    if not tools:
+        return 0
+    return estimate_tokens(json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
 
 
 def _messages_tokens(messages: list[dict[str, Any]]) -> int:
@@ -91,12 +97,18 @@ async def _preload_pages(
     query: str,
     messages: list[dict[str, Any]],
     input_token_budget: int,
+    tools: list[dict[str, Any]] | None = None,
 ) -> None:
     """Load search hits, or the first pages, without exceeding the reserved input tokens."""
 
-    remaining = max(0, int(input_token_budget) - _messages_tokens(messages) - estimate_tokens(FINAL_STEP_INSTRUCTION))
-    if remaining < 32:
-        return
+    heading = "Paper pages already loaded for this question:\n\n"
+    reserved = (
+        _messages_tokens(messages)
+        + estimate_tokens(FINAL_STEP_INSTRUCTION)
+        + tool_declaration_tokens(tools)
+        + estimate_tokens(heading)
+    )
+    remaining = max(0, int(input_token_budget) - reserved)
     pages: list[int] = []
     hits = await store.search_chunks(paper.id, query, top_k=5)
     for hit in hits:
@@ -107,38 +119,50 @@ async def _preload_pages(
         pages = list(range(1, min(max(1, int(paper.page_count or 1)), 3) + 1))
     blocks: list[str] = []
     for page_no in pages:
+        if remaining <= 0:
+            break
         fetched = await store.get_pages(paper.id, page_no, page_no)
         if not fetched:
             continue
         markdown = (fetched[0].markdown or "").strip()
         plain = (fetched[0].text or "").strip()
-        body = markdown if len(markdown) >= len(plain) else plain
+        body = markdown if estimate_tokens(markdown) >= estimate_tokens(plain) else plain
         if not body:
             continue
         header = f"[p. {page_no}]\n"
-        room = remaining - estimate_tokens("\n\n".join(blocks)) - estimate_tokens(header) - 8
+        separator = "\n\n" if blocks else ""
+        room = remaining - estimate_tokens(separator) - estimate_tokens(header)
         if room <= 0:
             break
         clipped = body
-        while clipped and estimate_tokens(header + clipped) > room:
-            clipped = clipped[: max(0, len(clipped) - 24)].rstrip()
+        while clipped and estimate_tokens(clipped) > room:
+            clipped = clipped[:-1]
+        clipped = clipped.rstrip()
         if not clipped:
             break
-        blocks.append(header + clipped)
+        block = header + clipped
+        blocks.append(block)
+        remaining -= estimate_tokens(separator + block)
     if not blocks:
+        messages.append(
+            {
+                "role": "user",
+                "content": "No paper text is available for this question. Do not cite pages.",
+            }
+        )
         return
-    messages.append(
-        {
-            "role": "user",
-            "content": "Paper pages already loaded for this question:\n\n" + "\n\n".join(blocks),
-        }
-    )
+    messages.append({"role": "user", "content": heading + "\n\n".join(blocks)})
 
 
-def extract_citations(text: str) -> list[int]:
+def extract_citations(text: str, page_count: int | None = None) -> list[int]:
     pages: list[int] = []
+    limit = None if page_count is None else max(0, int(page_count))
     for match in _CITATION.finditer(text):
         page = int(match.group(1))
+        if page < 1:
+            continue
+        if limit is not None and page > limit:
+            continue
         if page not in pages:
             pages.append(page)
     return pages
@@ -199,7 +223,7 @@ async def iter_react_events(
     step_limit = MAX_STEPS if max_steps is None else max(1, int(max_steps))
     if step_limit == 1:
         budget = 24_576 if input_token_budget is None else max(1, int(input_token_budget))
-        await _preload_pages(store, paper, user_message, messages, budget)
+        await _preload_pages(store, paper, user_message, messages, budget, tools)
 
     assistant_parts: list[str] = []
     input_tokens = 0
@@ -231,7 +255,8 @@ async def iter_react_events(
             stream = await client.chat.completions.create(
                 model=model,
                 messages=_messages_for_client(step_messages, provider),
-                tools=None if final_step else tools,
+                tools=tools,
+                tool_choice="none" if final_step else "auto",
                 stream=True,
                 temperature=0.2,
             )
@@ -366,4 +391,4 @@ async def iter_react_events(
     pending = _unreported_usage()
     if pending:
         yield "usage", pending
-    yield "citations", {"pages": extract_citations(text)}
+    yield "citations", {"pages": extract_citations(text, paper.page_count)}

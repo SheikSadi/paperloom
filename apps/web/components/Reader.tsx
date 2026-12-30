@@ -190,6 +190,7 @@ export function Reader({ paperId }: { paperId: string }) {
               initialThreadId={threadId}
               quote={quote}
               onQuoteUsed={() => setQuote(null)}
+              pageCount={paper?.page_count}
               onJump={(page) => {
                 pdfRef.current?.jumpToPage(page);
                 setPane("pdf");

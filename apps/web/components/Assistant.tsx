@@ -42,6 +42,7 @@ export function Assistant({
   quote,
   onQuoteUsed,
   onJump,
+  pageCount,
 }: {
   paperId: string;
   title: string;
@@ -50,6 +51,7 @@ export function Assistant({
   quote: Quote | null;
   onQuoteUsed: () => void;
   onJump: (page: number) => void;
+  pageCount?: number;
 }) {
   const [messages, setMessages] = useState<ChatMessage[]>(() => dedupeThreadMessages(initialMessages));
   const [threadId, setThreadId] = useState<string | null>(initialThreadId);
@@ -307,6 +309,7 @@ export function Assistant({
               streaming={streaming}
               isLastMessage={index === messages.length - 1}
               onJump={onJump}
+              pageCount={pageCount}
             />
           ),
         )}
@@ -418,11 +421,13 @@ function AssistantTurn({
   streaming,
   isLastMessage,
   onJump,
+  pageCount,
 }: {
   message: ChatMessage;
   streaming: boolean;
   isLastMessage: boolean;
   onJump: (page: number) => void;
+  pageCount?: number;
 }) {
   const answerHost = useRef<HTMLDivElement>(null);
   const showCopy = shouldShowAssistantCopy({
@@ -443,7 +448,7 @@ function AssistantTurn({
       ) : null}
       {message.content ? (
         <div ref={answerHost}>
-          <CitedText text={message.content} onJump={onJump} />
+          <CitedText text={message.content} onJump={onJump} pageCount={pageCount} />
         </div>
       ) : streaming ? (
         <p className="text-sm text-muted">Reading…</p>

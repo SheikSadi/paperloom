@@ -26,6 +26,39 @@ from app.models import ChunkRecord, PageRecord, PaperRecord
 from app.security.redact import install_redaction
 
 
+@pytest.mark.asyncio
+async def test_final_step_keeps_gemini_declarations_and_disables_calling() -> None:
+    models = _Models(
+        [
+            SimpleNamespace(
+                text="Answer now.",
+                function_calls=[],
+                usage_metadata=SimpleNamespace(prompt_token_count=4, candidates_token_count=2),
+            )
+        ]
+    )
+    provider = ManagedGeminiProvider(
+        project="sheiksadi-dev",
+        location="global",
+        model="gemini-3.8-flash",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+    )
+    client = ManagedGeminiClient(provider)
+    tools = [{"type": "function", "function": {"name": "search_paper", "parameters": {"type": "object"}}}]
+    stream = await client.chat.completions.create(
+        model=provider.model,
+        messages=[{"role": "user", "content": "Answer now."}],
+        tools=tools,
+        tool_choice="none",
+        stream=True,
+    )
+    async for _chunk in stream:
+        pass
+    config = models.calls[0]["config"]
+    assert config["tools"][0]["function_declarations"][0]["name"] == "search_paper"
+    assert config["tool_config"] == {"function_calling_config": {"mode": "NONE"}}
+
+
 def test_only_flash_and_pro_are_selectable() -> None:
     assert resolve_gemini_model(None) == "gemini-3.8-flash"
     assert resolve_gemini_model("gemini-3.8-flash") == "gemini-3.8-flash"

@@ -12,7 +12,13 @@ const INNER =
   /^(?:p{1,2}\.\s*)\d+(?:\s*[-–—]\s*\d+)?(?:\s*,\s*(?:p{1,2}\.\s*)?\d+(?:\s*[-–—]\s*\d+)?)*$/i;
 const PART = /(?:p{1,2}\.\s*)?(\d+)(?:\s*[-–—]\s*(\d+))?/gi;
 
-export function parseCitation(raw: string): CiteChip[] | null {
+function pageInRange(page: number, pageCount?: number): boolean {
+  if (page < 1) return false;
+  if (pageCount == null || pageCount < 1) return true;
+  return page <= pageCount;
+}
+
+export function parseCitation(raw: string, pageCount?: number): CiteChip[] | null {
   const trimmed = raw.trim();
   const wrapped =
     (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
@@ -24,9 +30,9 @@ export function parseCitation(raw: string): CiteChip[] | null {
   for (const match of inner.matchAll(PART)) {
     const start = Number(match[1]);
     const end = match[2] ? Number(match[2]) : null;
-    if (!Number.isInteger(start) || start < 1) return null;
+    if (!Number.isInteger(start) || !pageInRange(start, pageCount)) return null;
     if (end != null) {
-      if (!Number.isInteger(end) || end < start) return null;
+      if (!Number.isInteger(end) || end < start || !pageInRange(end, pageCount)) return null;
       chips.push({ label: `pp. ${start}–${end}`, page: start });
     } else {
       chips.push({ label: `p. ${start}`, page: start });
@@ -35,12 +41,12 @@ export function parseCitation(raw: string): CiteChip[] | null {
   return chips.length ? chips : null;
 }
 
-export function splitCitations(text: string): CiteSegment[] {
+export function splitCitations(text: string, pageCount?: number): CiteSegment[] {
   const segments: CiteSegment[] = [];
   let last = 0;
   for (const match of text.matchAll(CITE)) {
     const start = match.index ?? 0;
-    const chips = parseCitation(match[0]);
+    const chips = parseCitation(match[0], pageCount);
     if (!chips) continue;
     if (start > last) segments.push({ type: "text", value: text.slice(last, start) });
     for (const chip of chips) {
