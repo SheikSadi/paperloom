@@ -95,6 +95,7 @@ async def write_memory_markdown(store: Store, markdown: str) -> MemoryRecord:
 QUESTION_MIN_CHARS = 12
 _QUESTION_END = re.compile(r"[?\uFF1F]['\"]?$")
 _UNSAFE_QUESTION = re.compile(r"```|[{}]|\"questions\"\s*:", re.IGNORECASE)
+_JSON_DEBRIS = re.compile(r"""\[\s*["']|["']\s*\]""")
 
 
 def clip_question(text: str) -> str | None:
@@ -115,6 +116,8 @@ def is_clean_question(text: str) -> bool:
     if not _QUESTION_END.search(cleaned):
         return False
     if _UNSAFE_QUESTION.search(cleaned):
+        return False
+    if _JSON_DEBRIS.search(cleaned):
         return False
     if cleaned.lower() in {"json", "```json"}:
         return False

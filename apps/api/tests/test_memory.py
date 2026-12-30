@@ -122,6 +122,13 @@ def test_parse_questions_drops_json_fragments_and_fences() -> None:
     assert parse_questions('{"questions": ["short?", "This is not a question.", "Has a {brace} inside?"]}', limit=3) == []
 
 
+def test_clean_question_rejects_json_array_debris_but_keeps_cls() -> None:
+    from app.agent.memory import is_clean_question
+
+    assert is_clean_question('["What is the main contribution of this paper?"') is False
+    assert is_clean_question("What does [CLS] mean in this tokenizer?") is True
+
+
 def test_parse_questions_rejects_unescaped_inner_quotes() -> None:
     raw = '{"questions": ["What does the "questions" field mean in this dataset?"]}'
     assert parse_questions(raw, limit=3) == []

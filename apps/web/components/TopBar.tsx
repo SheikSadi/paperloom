@@ -12,7 +12,11 @@ export function TopBar({ trailing }: { trailing?: ReactNode }) {
         className="flex min-h-11 shrink-0 items-center gap-2.5 rounded-sm text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine"
       >
         <Mark className="h-7 w-7 shrink-0" />
-        <span className="hidden font-display text-lg tracking-tight min-[360px]:inline">PaperLoom</span>
+        <span
+          className={`font-display text-lg tracking-tight ${trailing ? "hidden sm:inline" : "hidden min-[360px]:inline"}`}
+        >
+          PaperLoom
+        </span>
       </Link>
       <nav className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-0.5 text-xs text-muted sm:gap-2 sm:text-sm">
         {trailing}

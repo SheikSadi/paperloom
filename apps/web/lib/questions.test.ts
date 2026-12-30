@@ -10,6 +10,12 @@ test("cleanQuestions keeps complete questions and drops JSON fragments", () => {
   assert.equal(isCleanQuestion("```json"), false);
   assert.equal(isCleanQuestion('{"questions": ["How does masked multi'), false);
   assert.equal(isCleanQuestion('{"questions":'), false);
+  assert.equal(isCleanQuestion('["What is the main contribution of this paper?"'), false);
+  assert.equal(isCleanQuestion('What does [CLS] mean in this tokenizer?'), true);
+  const astral = `${"😀".repeat(230)}????`;
+  assert.equal([...astral].length <= 240, true);
+  assert.equal(astral.length > 240, true);
+  assert.equal(isCleanQuestion(`${"😀".repeat(200)}??????`), true);
   assert.deepEqual(
     cleanQuestions(
       [

@@ -2,12 +2,19 @@ const QUESTION_MIN_CHARS = 12;
 const QUESTION_MAX_CHARS = 240;
 const QUESTION_END = /[?\uFF1F]['"]?$/;
 const UNSAFE_QUESTION = /```|[{}]|"questions"\s*:/i;
+const JSON_DEBRIS = /\[\s*["']|["']\s*\]/;
+
+function charCount(text: string): number {
+  return [...text].length;
+}
 
 export function isCleanQuestion(value: string): boolean {
   const text = value.trim().replace(/\s+/g, " ");
-  if (text.length < QUESTION_MIN_CHARS || text.length > QUESTION_MAX_CHARS) return false;
+  const length = charCount(text);
+  if (length < QUESTION_MIN_CHARS || length > QUESTION_MAX_CHARS) return false;
   if (!QUESTION_END.test(text)) return false;
   if (UNSAFE_QUESTION.test(text)) return false;
+  if (JSON_DEBRIS.test(text)) return false;
   if (text.toLowerCase() === "json" || text.toLowerCase() === "```json") return false;
   return true;
 }
