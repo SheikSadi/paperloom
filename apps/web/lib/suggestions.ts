@@ -1,3 +1,5 @@
+import { cleanQuestions } from "./questions";
+
 const followupInflight = new Map<string, Promise<string[]>>();
 
 export function followupContentKey(content: string): string {
@@ -24,7 +26,12 @@ export function readFollowupCache(key: string): string[] | null {
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return null;
-    return asQuestions(JSON.parse(raw) as unknown);
+    const questions = asQuestions(JSON.parse(raw) as unknown);
+    if (!questions.length) {
+      sessionStorage.removeItem(key);
+      return null;
+    }
+    return questions;
   } catch {
     return null;
   }
@@ -41,7 +48,7 @@ export function writeFollowupCache(key: string, questions: string[]): void {
 
 export function loadFollowupsOnce(key: string, fetcher: () => Promise<string[]>): Promise<string[]> {
   const cached = readFollowupCache(key);
-  if (cached) return Promise.resolve(cached);
+  if (cached?.length) return Promise.resolve(cached);
   const pending = followupInflight.get(key);
   if (pending) return pending;
   const request = fetcher()
@@ -57,13 +64,5 @@ export function loadFollowupsOnce(key: string, fetcher: () => Promise<string[]>)
 }
 
 export function asQuestions(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const questions: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string") continue;
-    const text = item.trim();
-    if (!text) continue;
-    questions.push(text);
-  }
-  return questions;
+  return cleanQuestions(value, 3);
 }

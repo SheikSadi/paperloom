@@ -161,8 +161,8 @@ export function HomeDesk({ authReason = null }: { authReason?: string | null }) 
             id="paper-query"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="2301.07041, an arXiv URL, or a few words"
-            className="w-full bg-transparent px-3 py-3 text-lg outline-none placeholder:text-muted/70"
+            placeholder="arXiv id, URL, or a few words"
+            className="w-full bg-transparent px-3 py-3 text-base outline-none placeholder:text-muted sm:text-lg"
             autoFocus
           />
           <div className="mt-1 flex flex-wrap items-center justify-between gap-3 px-1 pb-1">

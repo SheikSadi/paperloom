@@ -36,12 +36,15 @@ export const PdfViewer = forwardRef<
   const [page, setPage] = useState(1);
   const [pageCount, setPageCount] = useState(0);
   const [scale, setScale] = useState(1.15);
+  const [fitWidth, setFitWidth] = useState(false);
+  const [pageWidth, setPageWidth] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [painted, setPainted] = useState(false);
   const [quote, setQuote] = useState<QuotePop | null>(null);
   const [draftPage, setDraftPage] = useState("1");
   const keepQuote = useRef(false);
+  const fitWidthRef = useRef(false);
 
   useImperativeHandle(ref, () => ({
     jumpToPage(next: number) {
@@ -103,6 +106,38 @@ export const PdfViewer = forwardRef<
   }, [page, scale]);
 
   useEffect(() => {
+    const host = scrollRef.current;
+    if (!host) return;
+    const narrow = window.matchMedia("(max-width: 767px)");
+    function applyFit(force: boolean) {
+      if (!pageWidth) return;
+      if (!narrow.matches) {
+        if (fitWidthRef.current) {
+          fitWidthRef.current = false;
+          setFitWidth(false);
+          setScale(1.15);
+        }
+        return;
+      }
+      if (!force && !fitWidthRef.current) return;
+      const hostWidth = scrollRef.current?.clientWidth ?? 0;
+      const width = Math.max(160, hostWidth - 16);
+      fitWidthRef.current = true;
+      setFitWidth(true);
+      setScale(Number(Math.max(0.4, Math.min(2.5, width / pageWidth)).toFixed(3)));
+    }
+    applyFit(true);
+    const observer = new ResizeObserver(() => applyFit(false));
+    observer.observe(host);
+    const onNarrow = () => applyFit(true);
+    narrow.addEventListener("change", onNarrow);
+    return () => {
+      observer.disconnect();
+      narrow.removeEventListener("change", onNarrow);
+    };
+  }, [pageWidth, ready]);
+
+  useEffect(() => {
     function onSelectionChange() {
       if (keepQuote.current) return;
       const selection = window.getSelection();
@@ -135,6 +170,8 @@ export const PdfViewer = forwardRef<
     void (async () => {
       const pdfPage = await pdf.getPage(page);
       if (cancelled || !session.isCurrent(renderId)) return;
+      const base = pdfPage.getViewport({ scale: 1 });
+      setPageWidth(base.width);
       const viewport = pdfPage.getViewport({ scale });
       const outputScale = window.devicePixelRatio || 1;
       canvas.width = Math.floor(viewport.width * outputScale);
@@ -245,7 +282,11 @@ export const PdfViewer = forwardRef<
           <button
             type="button"
             className="rounded-md px-2 py-1 hover:bg-sheet"
-            onClick={() => setScale((current) => Math.max(0.7, Number((current - 0.15).toFixed(2))))}
+            onClick={() => {
+              fitWidthRef.current = false;
+              setFitWidth(false);
+              setScale((current) => Math.max(0.4, Number((current - 0.15).toFixed(2))));
+            }}
             aria-label="Zoom out"
           >
             −
@@ -254,7 +295,11 @@ export const PdfViewer = forwardRef<
           <button
             type="button"
             className="rounded-md px-2 py-1 hover:bg-sheet"
-            onClick={() => setScale((current) => Math.min(2.5, Number((current + 0.15).toFixed(2))))}
+            onClick={() => {
+              fitWidthRef.current = false;
+              setFitWidth(false);
+              setScale((current) => Math.min(2.5, Number((current + 0.15).toFixed(2))));
+            }}
             aria-label="Zoom in"
           >
             +
@@ -268,7 +313,7 @@ export const PdfViewer = forwardRef<
             Opening the PDF…
           </div>
         ) : null}
-        <div className={`mx-auto my-6 w-fit shadow-sheet ${painted ? "" : "pointer-events-none absolute opacity-0"}`}>
+        <div className={`mx-auto my-6 w-fit max-w-full shadow-sheet ${painted ? "" : "pointer-events-none absolute opacity-0"}`}>
           <div className="relative bg-white">
             <canvas ref={canvasRef} />
             <div ref={textRef} className="textLayer" />

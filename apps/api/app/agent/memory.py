@@ -8,6 +8,8 @@ or any other app behavior.
 
 from __future__ import annotations
 
+import re
+
 from app.adapters.base import Store
 from app.models import MemoryRecord
 from app.security.redact import scrub_text
@@ -90,10 +92,30 @@ async def write_memory_markdown(store: Store, markdown: str) -> MemoryRecord:
     return await store.put_memory(markdown=cleaned, expected_revision=current.revision)
 
 
+QUESTION_MIN_CHARS = 12
+_QUESTION_END = re.compile(r"\?['\"]?$")
+_UNSAFE_QUESTION = re.compile(r"```|`|[{}\[\]]|\"questions\"", re.IGNORECASE)
+
+
 def clip_question(text: str) -> str | None:
     cleaned = " ".join((text or "").replace("\x00", "").split())
     if not cleaned:
         return None
     if len(cleaned) > QUESTION_MAX_CHARS:
-        cleaned = cleaned[: QUESTION_MAX_CHARS - 1].rstrip() + "…"
+        return None
     return cleaned
+
+
+def is_clean_question(text: str) -> bool:
+    cleaned = clip_question(text)
+    if not cleaned:
+        return False
+    if len(cleaned) < QUESTION_MIN_CHARS:
+        return False
+    if not _QUESTION_END.search(cleaned):
+        return False
+    if _UNSAFE_QUESTION.search(cleaned):
+        return False
+    if cleaned.lower() in {"json", "```json"}:
+        return False
+    return True

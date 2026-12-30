@@ -93,8 +93,36 @@ async def test_generate_reports_the_sdk_token_counts() -> None:
     assert provider.model == "gemini-3.8-flash"
     assert models.calls[0]["model"] == "gemini-3.8-flash"
     assert models.calls[0]["config"]["max_output_tokens"] == 4096
+    assert "thinking_config" not in models.calls[0]["config"]
     assert result.usage == TokenUsage(input_tokens=9, output_tokens=1)
     assert result.text == "p"
+
+
+@pytest.mark.asyncio
+async def test_suggestion_generate_uses_low_thinking_and_json() -> None:
+    models = _Models(
+        [
+            SimpleNamespace(
+                text='{"questions":["What should I read next?"]}',
+                function_calls=[],
+                usage_metadata=SimpleNamespace(prompt_token_count=9, candidates_token_count=20),
+            )
+        ]
+    )
+    provider = ManagedGeminiProvider(
+        project="sheiksadi-dev",
+        location="global",
+        model="gemini-3.8-flash",
+        client=SimpleNamespace(aio=SimpleNamespace(models=models)),
+        max_output_tokens=2048,
+        thinking_level="LOW",
+        response_mime_type="application/json",
+    )
+    await provider.generate([{"role": "user", "content": "Suggest questions."}])
+    config = models.calls[0]["config"]
+    assert config["max_output_tokens"] == 2048
+    assert config["thinking_config"] == {"thinking_level": "LOW"}
+    assert config["response_mime_type"] == "application/json"
 
 
 @pytest.mark.asyncio

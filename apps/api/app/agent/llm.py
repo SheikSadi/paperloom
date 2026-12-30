@@ -370,11 +370,15 @@ class ManagedGeminiProvider:
         model: str | None,
         client: Any | None = None,
         max_output_tokens: int = 4096,
+        thinking_level: str | None = None,
+        response_mime_type: str | None = None,
     ) -> None:
         self.project = project
         self.location = location
         self.model = resolve_gemini_model(model)
         self.max_output_tokens = max(1, int(max_output_tokens))
+        self.thinking_level = (thinking_level or "").strip().upper() or None
+        self.response_mime_type = (response_mime_type or "").strip() or None
         self._client = client
 
     def _sdk(self) -> Any:
@@ -401,6 +405,10 @@ class ManagedGeminiProvider:
             "temperature": 0.2,
             "max_output_tokens": self.max_output_tokens,
         }
+        if self.thinking_level:
+            config["thinking_config"] = {"thinking_level": self.thinking_level}
+        if self.response_mime_type:
+            config["response_mime_type"] = self.response_mime_type
         if system:
             config["system_instruction"] = system
         declarations = _function_declarations(tools)
@@ -514,6 +522,8 @@ def managed_gemini_client(
     model: str | None,
     *,
     max_output_tokens: int | None = None,
+    thinking_level: str | None = None,
+    response_mime_type: str | None = None,
 ) -> ManagedGeminiClient:
     provider = ManagedGeminiProvider(
         project=settings.gcp_project,
@@ -524,6 +534,8 @@ def managed_gemini_client(
             if max_output_tokens is not None
             else getattr(settings, "gemini_max_output_tokens", 4096)
         ),
+        thinking_level=thinking_level,
+        response_mime_type=response_mime_type,
     )
     return ManagedGeminiClient(provider)
 

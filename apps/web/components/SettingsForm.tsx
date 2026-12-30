@@ -41,6 +41,16 @@ export function SettingsForm() {
   const [memoryError, setMemoryError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!settings) return;
+    const id = window.location.hash.replace(/^#/, "");
+    if (!id) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(id)?.scrollIntoView({ block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [settings]);
+
+  useEffect(() => {
     let cancelled = false;
     api<SettingsView>("/api/settings")
       .then((view) => {
@@ -208,7 +218,7 @@ export function SettingsForm() {
 
   if (!hydrated) {
     return (
-      <div className="min-h-dvh">
+      <div className="min-h-dvh overflow-x-hidden">
         <TopBar
           trailing={
             <Link
@@ -249,7 +259,7 @@ export function SettingsForm() {
   }
 
   return (
-    <div className="min-h-dvh">
+    <div className="min-h-dvh overflow-x-hidden">
       <TopBar
         trailing={
           <Link
@@ -260,9 +270,9 @@ export function SettingsForm() {
           </Link>
         }
       />
-      <main className="mx-auto grid w-full max-w-5xl gap-6 px-5 py-10 sm:px-8">
+      <main className="mx-auto grid w-full max-w-5xl min-w-0 gap-6 px-5 py-10 sm:px-8">
         <div className="grid gap-6 lg:grid-cols-[1.3fr_0.7fr]">
-        <section id="byok" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
+        <section id="byok" className="min-w-0 scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Bring your own model</p>
           <h1 className="mt-2 font-display text-4xl tracking-tight">Settings</h1>
           <p className="mt-3 max-w-xl text-sm leading-6 text-muted">
@@ -448,7 +458,7 @@ export function SettingsForm() {
           ) : null}
         </aside>
         </div>
-        <section id="memory" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
+        <section id="memory" className="min-w-0 scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Research memory</p>
           <h2 className="mt-2 font-display text-3xl tracking-tight">Your memory</h2>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-muted">

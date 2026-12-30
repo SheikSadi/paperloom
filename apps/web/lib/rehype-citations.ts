@@ -47,12 +47,43 @@ function citeButton(label: string, page: number): HastNode {
   };
 }
 
+function keepCiteWithPunctuation(nodes: HastNode[]): HastNode[] {
+  const kept: HastNode[] = [];
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    const next = nodes[index + 1];
+    if (
+      node?.type === "element" &&
+      node.tagName === "button" &&
+      next?.type === "text" &&
+      typeof next.value === "string" &&
+      /^[.,;:!?)]/.test(next.value)
+    ) {
+      const punct = next.value[0] ?? "";
+      kept.push({
+        type: "element",
+        tagName: "span",
+        properties: { className: ["cite-keep"] },
+        children: [node, { type: "text", value: punct }],
+      });
+      const rest = next.value.slice(1);
+      if (rest) kept.push({ type: "text", value: rest });
+      index += 1;
+      continue;
+    }
+    kept.push(node);
+  }
+  return kept;
+}
+
 function replaceText(node: HastNode): HastNode[] {
   if (node.type !== "text" || typeof node.value !== "string") return [node];
   const segments = splitCitations(node.value);
   if (segments.length === 1 && segments[0]?.type === "text") return [node];
-  return segments.map((segment) =>
-    segment.type === "text" ? { type: "text", value: segment.value } : citeButton(segment.label, segment.page),
+  return keepCiteWithPunctuation(
+    segments.map((segment) =>
+      segment.type === "text" ? { type: "text", value: segment.value } : citeButton(segment.label, segment.page),
+    ),
   );
 }
 

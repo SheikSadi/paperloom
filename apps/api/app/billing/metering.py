@@ -149,9 +149,12 @@ async def platform_tools(services: object) -> tuple[bool, bool]:
 
 SMOKE_INPUT_TOKENS = 1024
 SMOKE_OUTPUT_TOKENS = 16
-# Worst-case suggestion call: capped prompt plus capped output and thinking.
-SUGGESTION_MAX_OUTPUT_TOKENS = 256
+# Gemini 3 counts thinking tokens inside max_output_tokens. A 256 cap truncated
+# the JSON reply. LOW thinking plus three short questions fits in 2048. The hold
+# still adds a separate thinking budget so settlement cannot exceed it.
+SUGGESTION_MAX_OUTPUT_TOKENS = 2048
 SUGGESTION_THINKING_TOKENS = 4096
+SUGGESTION_THINKING_LEVEL = "LOW"
 SUGGESTION_INPUT_TOKENS = 16384
 SUGGESTION_OUTPUT_TOKENS = SUGGESTION_MAX_OUTPUT_TOKENS + SUGGESTION_THINKING_TOKENS
 SUGGESTION_PROMPT_CHARS = 12000

@@ -12,7 +12,8 @@ import { api, ApiError, isRecord, streamChat } from "@/lib/api";
 import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-messages";
 import { shouldShowAssistantCopy } from "@/lib/copy-response";
 import { isManagedCapCode } from "@/lib/managed-cap";
-import { asQuestions, followupAnswerIndex, followupCacheKey, loadFollowupsOnce } from "@/lib/suggestions";
+import { cleanQuestions } from "@/lib/questions";
+import { followupAnswerIndex, followupCacheKey, loadFollowupsOnce } from "@/lib/suggestions";
 import type { ChatMessage, MemoryView, Quote, SuggestionView, ToolTrace } from "@/lib/types";
 
 const TOOL_LABEL: Record<string, string> = {
@@ -102,7 +103,7 @@ export function Assistant({
     })
       .then((view) => {
         if (seq !== suggestionSeq.current) return;
-        setOpeningQuestions(asQuestions(view.questions).slice(0, 3));
+        setOpeningQuestions(cleanQuestions(view.questions, 3));
       })
       .catch(() => {
         if (seq === suggestionSeq.current) setOpeningQuestions([]);
@@ -128,7 +129,7 @@ export function Assistant({
         method: "POST",
         body: JSON.stringify({ paper_id: paperId, kind: "followup", thread_id: threadId }),
       });
-      return asQuestions(view.questions).slice(0, 2);
+      return cleanQuestions(view.questions, 2);
     })
       .then((questions) => {
         if (!cancelled) setFollowups(questions);
@@ -279,7 +280,7 @@ export function Assistant({
           memory. Those extra model calls use credits on the hosted desk.
         </p>
       </div>
-      <div ref={scroller} className="min-h-0 flex-1 space-y-5 overflow-auto px-4 py-4 pb-5">
+      <div ref={scroller} className="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-4 py-4 pb-5">
         {messages.length === 0 ? (
           <div className="space-y-3">
             <p className="text-sm leading-6 text-muted">
@@ -355,7 +356,7 @@ export function Assistant({
         ) : null}
       </div>
       <form
-        className="border-t border-line p-3"
+        className="shrink-0 border-t border-line p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         onSubmit={(event) => {
           event.preventDefault();
           void send();
@@ -393,12 +394,15 @@ export function Assistant({
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="rounded-full border border-line px-4 py-2 text-sm"
+              className="inline-flex min-h-11 shrink-0 items-center rounded-full border border-line px-4 py-2 text-sm"
             >
               Stop
             </button>
           ) : (
-            <button type="submit" className="rounded-full bg-ink px-4 py-2 text-sm text-sheet">
+            <button
+              type="submit"
+              className="inline-flex min-h-11 shrink-0 items-center rounded-full bg-ink px-4 py-2 text-sm text-sheet"
+            >
               Send
             </button>
           )}
