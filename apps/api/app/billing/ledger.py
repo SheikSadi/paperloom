@@ -615,6 +615,7 @@ class FirestoreBillingLedger:
             "paid_global_spent_microusd": _spend_field(global_doc, "paid_spent_microusd"),
             "paid_global_reserved_microusd": _spend_field(global_doc, "paid_reserved_microusd"),
             "credit_balance_microusd": _credit_balance(user),
+            "plan": str(user.get("plan") or "free"),
         }
 
     async def reclaim_stale_managed_spend_holds(self) -> int:
@@ -652,6 +653,10 @@ class FirestoreBillingLedger:
         model: str = "",
         paid_cap_microusd: int = 0,
         paid_block_microusd: int = 0,
+        priced_at: str = "",
+        price_input_microusd: int = 0,
+        price_output_microusd: int = 0,
+        price_model: str = "",
     ) -> dict[str, Any]:
         uid = _safe_uid(uid)
         hold_id = _safe_key(hold_id, "spend hold id")
@@ -771,6 +776,10 @@ class FirestoreBillingLedger:
                     "reason": reason,
                     "funding_source": funding,
                     "created_at": now,
+                    "priced_at": priced_at,
+                    "price_model": price_model or model,
+                    "price_input_microusd": max(0, int(price_input_microusd)),
+                    "price_output_microusd": max(0, int(price_output_microusd)),
                 },
                 merge=False,
             )
@@ -789,6 +798,14 @@ class FirestoreBillingLedger:
         except Exception as exc:
             raise ManagedSpendUnavailable() from exc
 
+    async def get_managed_spend_hold(self, hold_id: str) -> dict[str, Any] | None:
+        hold_id = _safe_key(hold_id, "spend hold id")
+        try:
+            hold = await self.backend.get(f"platform/managed_spend/holds/{hold_id}")
+        except Exception as exc:
+            raise ManagedSpendUnavailable() from exc
+        return hold if isinstance(hold, dict) else None
+
     async def reconcile_managed_spend(
         self,
         uid: str,
@@ -803,6 +820,7 @@ class FirestoreBillingLedger:
         hold_path = f"platform/managed_spend/holds/{hold_id}"
 
         async def op(txn: Any) -> dict[str, Any]:
+            nonlocal actual
             hold = await txn.get(hold_path)
             user = await txn.get(user_path) or {}
             global_doc = await txn.get(global_path) or {}
@@ -812,6 +830,8 @@ class FirestoreBillingLedger:
             if status in {"settled", "released"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
             reserved = _spend_field(hold, "amount_microusd")
+            if reserved > 0:
+                actual = min(actual, reserved)
             funding = _hold_funding(hold)
             now = _iso(self.clock)
             if funding == "credits":

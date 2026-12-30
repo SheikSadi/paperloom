@@ -241,3 +241,252 @@ async def test_missing_api_key_and_gemini_stub_do_not_call_a_model(paper_store) 
 
 def test_extract_citations_is_stable() -> None:
     assert extract_citations("See [p. 2] and again [p. 2], then [p. 14].") == [2, 14]
+    assert extract_citations("See [p. 0], [p. 2], and [p. 9].", page_count=3) == [2]
+
+
+@pytest.mark.asyncio
+async def test_one_step_turn_preloads_pages_and_answers_without_tools(paper_store) -> None:
+    from app.agent.react import FINAL_STEP_INSTRUCTION, estimate_tokens
+    from app.billing.spend_cap import HOLD_INPUT_TOKENS_PER_STEP
+
+    store, paper = paper_store
+    client = _Client([[_chunk(content="Self-attention replaces recurrence [p. 1].")]])
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+            input_token_budget=HOLD_INPUT_TOKENS_PER_STEP,
+        )
+    ]
+    call = client.chat.completions.calls[0]
+    assert call["tools"]
+    assert call["tool_choice"] == "none"
+    joined = "\n".join(str(item.get("content") or "") for item in call["messages"])
+    assert "self-attention" in joined or "Attention" in joined
+    assert "[p. 1]" in joined
+    assert FINAL_STEP_INSTRUCTION in joined
+    from app.agent.react import tool_declaration_tokens
+
+    assert estimate_tokens(joined) + tool_declaration_tokens(call["tools"]) <= HOLD_INPUT_TOKENS_PER_STEP
+    assert not any(name == "tool_start" for name, _data in events)
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Self-attention replaces recurrence [p. 1]." in text
+    citations = next(data for name, data in events if name == "citations")
+    assert citations["pages"] == [1]
+
+
+@pytest.mark.asyncio
+async def test_final_step_answers_without_a_tool_call(paper_store) -> None:
+    store, paper = paper_store
+    rounds = [
+        [
+            _chunk(
+                tool_calls=[
+                    _tool(0, "call_search", "search_paper", '{"query":"attention","top_k":3}')
+                ]
+            )
+        ],
+        [_chunk(content="Self-attention replaces recurrence [p. 1].")],
+    ]
+    client = _Client(rounds)
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=2,
+        )
+    ]
+    assert client.chat.completions.calls[0]["tools"]
+    assert client.chat.completions.calls[1]["tools"]
+    assert client.chat.completions.calls[1]["tool_choice"] == "none"
+    assert sum(1 for name, _data in events if name == "tool_start") == 1
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Self-attention replaces recurrence [p. 1]." in text
+
+
+@pytest.mark.asyncio
+async def test_step_limit_and_length_limit_are_announced(paper_store) -> None:
+    from app.agent.react import STEP_LIMIT_NOTICE, TRUNCATED_NOTICE
+
+    store, paper = paper_store
+    limited = _Client(
+        [
+            [
+                _chunk(content="Partial answer so far."),
+                _chunk(
+                    tool_calls=[
+                        _tool(0, "call_search", "search_paper", '{"query":"attention","top_k":3}')
+                    ]
+                ),
+            ]
+        ]
+    )
+    # The final step is sent without tools. A model that still returns a tool
+    # call leaves the partial text, and the stop notice must still appear.
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=limited,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+        )
+    ]
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Partial answer so far." in text
+    assert STEP_LIMIT_NOTICE in text
+    assert not any(name == "tool_start" for name, _data in events)
+
+    cut = SimpleNamespace(
+        choices=[SimpleNamespace(delta=SimpleNamespace(content="Cut off mid", tool_calls=None), finish_reason="MAX_TOKENS")]
+    )
+    truncated_client = _Client([[cut]])
+    truncated_events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=truncated_client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+        )
+    ]
+    truncated_text = "".join(data["text"] for name, data in truncated_events if name == "token")
+    assert "Cut off mid" in truncated_text
+    assert TRUNCATED_NOTICE in truncated_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Transformers replace recurrence with self-attention. " * 80,
+        "ট্রান্সফরমার পুনরাবৃত্তি বাদ দিয়ে সেলফ-অ্যাটেনশন ব্যবহার করে। " * 40,
+        " ".join(str(n) for n in range(400)),
+        "注意力机制取代了循环结构。" * 40,
+        "📄✨🔬 attention 🧠 " * 40,
+    ],
+)
+async def test_one_step_preload_stays_within_the_byte_budget(tmp_path, body: str) -> None:
+    from app.agent.react import estimate_tokens, tool_declaration_tokens
+    from app.agent.tools import tool_specs_for
+
+    database = LocalDatabase(tmp_path / "paperloom.db")
+    await database.connect()
+    store = LocalStore(database)
+    paper = PaperRecord(
+        id="p_reactpaper000002",
+        source="upload",
+        title="Budget",
+        authors=[],
+        abstract="",
+        arxiv_id=None,
+        published=None,
+        page_count=1,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    await store.save_ingested_paper(
+        paper,
+        [PageRecord(paper.id, 1, body, body)],
+        [ChunkRecord(id="c_reactchunk000002", paper_id=paper.id, page=1, chunk_index=0, text=body)],
+    )
+    try:
+        client = _Client([[_chunk(content="Answer from the loaded page [p. 1].")]])
+        budget = 2800
+        events = [
+            event
+            async for event in iter_react_events(
+                store=store,
+                paper=paper,
+                history=[],
+                user_message="What does the paper say?",
+                client=client,
+                model="gpt-4o-mini",
+                provider="openai",
+                exa_key=None,
+                x_token=None,
+                max_steps=1,
+                input_token_budget=budget,
+            )
+        ]
+        call = client.chat.completions.calls[0]
+        used = sum(estimate_tokens(str(item.get("content") or "")) for item in call["messages"])
+        used += tool_declaration_tokens(call["tools"])
+        assert used <= budget
+        assert call["tool_choice"] == "none"
+        assert any(name == "token" for name, _data in events)
+    finally:
+        await database.close()
+
+
+@pytest.mark.asyncio
+async def test_one_step_turn_says_when_no_paper_text_is_available(tmp_path) -> None:
+    database = LocalDatabase(tmp_path / "paperloom.db")
+    await database.connect()
+    store = LocalStore(database)
+    paper = PaperRecord(
+        id="p_reactpaper000003",
+        source="upload",
+        title="Empty",
+        authors=[],
+        abstract="",
+        arxiv_id=None,
+        published=None,
+        page_count=1,
+        created_at="2026-01-01T00:00:00+00:00",
+        updated_at="2026-01-01T00:00:00+00:00",
+    )
+    await store.save_ingested_paper(
+        paper,
+        [PageRecord(paper.id, 1, "", "")],
+        [],
+    )
+    try:
+        client = _Client([[_chunk(content="The paper text is not available.")]])
+        async for _event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What does the paper say?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+        ):
+            pass
+        joined = "\n".join(str(item.get("content") or "") for item in client.chat.completions.calls[0]["messages"])
+        assert "No paper text is available" in joined
+        assert "Do not cite pages" in joined
+    finally:
+        await database.close()

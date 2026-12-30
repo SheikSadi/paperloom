@@ -15,6 +15,16 @@ test("cap-reached prompt offers BYOK and a local Ollama path", () => {
   assert.match(html, /#run-locally-with-ollama/);
 });
 
+test("busy spend asks the reader to retry", () => {
+  const html = renderToStaticMarkup(
+    <ManagedCapNotice busy message="Managed AI is busy with another request. Retry in a moment." />,
+  );
+  assert.match(html, /Managed AI is busy/);
+  assert.match(html, /Retry in a moment/);
+  assert.equal(html.includes("Managed AI credit limit reached"), false);
+  assert.equal(html.includes(">Buy more credits<"), false);
+});
+
 test("unavailable spend uses a different heading from the cap notice", () => {
   const html = renderToStaticMarkup(<ManagedCapNotice unavailable />);
   assert.match(html, /Managed AI spend unavailable/);

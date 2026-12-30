@@ -29,21 +29,38 @@ function CiteButton({
 export function PlainCitedText({
   text,
   onJump,
+  pageCount,
 }: {
   text: string;
   onJump: (page: number) => void;
+  pageCount?: number;
 }) {
   return (
     <div className="answer font-display text-[1.05rem] leading-7" data-answer-root="">
-      {splitCitations(text).map((segment, index) =>
-        segment.type === "cite" ? (
-          <CiteButton key={`${segment.page}-${index}`} page={segment.page} label={segment.label} onJump={onJump} />
-        ) : (
+      {splitCitations(text, pageCount).map((segment, index, segments) => {
+        if (segment.type === "cite") {
+          const next = segments[index + 1];
+          const punct =
+            next?.type === "text" && /^[.,;:!?)]/.test(next.value) ? next.value[0] : "";
+          return (
+            <span key={`${segment.page}-${index}`} className={punct ? "cite-keep" : undefined}>
+              <CiteButton page={segment.page} label={segment.label} onJump={onJump} />
+              {punct}
+            </span>
+          );
+        }
+        const previous = segments[index - 1];
+        const value =
+          previous?.type === "cite" && /^[.,;:!?)]/.test(segment.value)
+            ? segment.value.slice(1)
+            : segment.value;
+        if (!value) return null;
+        return (
           <span key={`t-${index}`} className="whitespace-pre-wrap">
-            {segment.value}
+            {value}
           </span>
-        ),
-      )}
+        );
+      })}
     </div>
   );
 }
@@ -72,11 +89,13 @@ class MarkdownGuard extends Component<
 export function CitedText({
   text,
   onJump,
+  pageCount,
 }: {
   text: string;
   onJump: (page: number) => void;
+  pageCount?: number;
 }) {
-  const fallback = <PlainCitedText text={text} onJump={onJump} />;
+  const fallback = <PlainCitedText text={text} onJump={onJump} pageCount={pageCount} />;
   return (
     <MarkdownGuard text={text} fallback={fallback}>
       <div className="answer font-display text-[1.05rem] leading-7" data-answer-root="">
@@ -85,7 +104,7 @@ export function CitedText({
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[
             rehypeKatex,
-            rehypeCitations,
+            [rehypeCitations, { pageCount }],
           ]}
           components={{
             a({ href, children }) {

@@ -40,7 +40,8 @@ services:
 
   web:
     build:
-      context: ./apps/web
+      context: .
+      dockerfile: apps/web/Dockerfile
     environment:
       STORAGE: local
       API_URL: http://api:8000

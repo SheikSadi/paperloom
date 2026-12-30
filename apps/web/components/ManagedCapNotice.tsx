@@ -14,10 +14,12 @@ export function ManagedCapNotice({
   message,
   compact = false,
   unavailable = false,
+  busy = false,
 }: {
   message?: string | null;
   compact?: boolean;
   unavailable?: boolean;
+  busy?: boolean;
 }) {
   const [buyOpen, setBuyOpen] = useState(false);
   return (
@@ -30,13 +32,18 @@ export function ManagedCapNotice({
       role="status"
     >
       <p className="font-medium text-clay">
-        {unavailable ? "Managed AI spend unavailable" : "Managed AI credit limit reached"}
+        {busy ? "Managed AI is busy" : unavailable ? "Managed AI spend unavailable" : "Managed AI credit limit reached"}
       </p>
       <p className="mt-1">
-        {message?.trim() || (unavailable ? MANAGED_SPEND_UNAVAILABLE_MESSAGE : MANAGED_CAP_MESSAGE)}
+        {message?.trim() ||
+          (busy
+            ? "Managed AI is busy with another request. Retry in a moment."
+            : unavailable
+              ? MANAGED_SPEND_UNAVAILABLE_MESSAGE
+              : MANAGED_CAP_MESSAGE)}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
-        {unavailable ? null : (
+        {unavailable || busy ? null : (
           <button
             type="button"
             onClick={() => setBuyOpen(true)}
@@ -57,7 +64,7 @@ export function ManagedCapNotice({
           Run PaperLoom locally
         </a>
       </div>
-      {unavailable ? null : <BuyCreditsModal open={buyOpen} onClose={() => setBuyOpen(false)} />}
+      {unavailable || busy ? null : <BuyCreditsModal open={buyOpen} onClose={() => setBuyOpen(false)} />}
     </div>
   );
 }

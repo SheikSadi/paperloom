@@ -131,7 +131,13 @@ build_image() {
 echo "Building ${API_TAG}"
 build_image "${ROOT}/apps/api" "$API_TAG"
 echo "Building ${WEB_TAG}"
-build_image "${ROOT}/apps/web" "$WEB_TAG"
+gcloud builds submit "$ROOT" \
+  --project="${PROJECT_ID}" \
+  --config="${ROOT}/cloudbuild.yaml" \
+  --substitutions="_IMAGE=${WEB_TAG},_DOCKERFILE=apps/web/Dockerfile" \
+  --service-account="projects/${PROJECT_ID}/serviceAccounts/${BUILDER_SA}" \
+  --gcs-source-staging-dir="gs://${SOURCE_BUCKET}/source" \
+  --quiet
 
 digest_ref() {
   local tag="$1"

@@ -1,0 +1,13 @@
+.git
+**/.next
+**/node_modules
+**/.venv
+**/data
+**/*.db
+**/.terraform
+**/*.tfstate
+**/*.tfstate.*
+.env
+.env.*
+**/.env
+**/.env.*

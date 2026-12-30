@@ -55,6 +55,7 @@ class GeminiResult:
     tool_calls: list[dict[str, Any]]
     usage: TokenUsage
     thought_parts: list[dict[str, Any]] = field(default_factory=list)
+    finish_reason: str = ""
 
 
 def resolve_gemini_model(model: str | None) -> str:
@@ -281,6 +282,17 @@ def _usage_of(response: Any) -> TokenUsage:
     )
 
 
+def _finish_reason_of(response: Any) -> str:
+    candidates = _attr(response, "candidates") or []
+    if not candidates:
+        return ""
+    reason = _attr(candidates[0], "finish_reason", "finishReason")
+    if reason is None:
+        return ""
+    name = getattr(reason, "name", None) or getattr(reason, "value", None) or reason
+    return str(name).rsplit(".", 1)[-1].strip().upper()
+
+
 def _text_of(response: Any) -> str:
     try:
         text = response.text
@@ -370,11 +382,15 @@ class ManagedGeminiProvider:
         model: str | None,
         client: Any | None = None,
         max_output_tokens: int = 4096,
+        thinking_level: str | None = None,
+        response_mime_type: str | None = None,
     ) -> None:
         self.project = project
         self.location = location
         self.model = resolve_gemini_model(model)
         self.max_output_tokens = max(1, int(max_output_tokens))
+        self.thinking_level = (thinking_level or "").strip().upper() or None
+        self.response_mime_type = (response_mime_type or "").strip() or None
         self._client = client
 
     def _sdk(self) -> Any:
@@ -393,6 +409,7 @@ class ManagedGeminiProvider:
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
     ) -> GeminiResult:
         system, contents = _contents(messages)
         if not contents:
@@ -401,11 +418,17 @@ class ManagedGeminiProvider:
             "temperature": 0.2,
             "max_output_tokens": self.max_output_tokens,
         }
+        if self.thinking_level:
+            config["thinking_config"] = {"thinking_level": self.thinking_level}
+        if self.response_mime_type:
+            config["response_mime_type"] = self.response_mime_type
         if system:
             config["system_instruction"] = system
         declarations = _function_declarations(tools)
         if declarations:
             config["tools"] = [{"function_declarations": declarations}]
+            if (tool_choice or "").strip().lower() == "none":
+                config["tool_config"] = {"function_calling_config": {"mode": "NONE"}}
         try:
             response = await self._sdk().aio.models.generate_content(
                 model=self.model,
@@ -420,6 +443,7 @@ class ManagedGeminiProvider:
             tool_calls=_calls_of(response),
             usage=_usage_of(response),
             thought_parts=_thought_parts_of(response),
+            finish_reason=_finish_reason_of(response),
         )
 
 
@@ -453,7 +477,11 @@ class _Completions:
         self._provider = provider
 
     async def create(self, **kwargs: Any) -> Any:
-        result = await self._provider.generate(kwargs.get("messages") or [], kwargs.get("tools"))
+        result = await self._provider.generate(
+            kwargs.get("messages") or [],
+            kwargs.get("tools"),
+            kwargs.get("tool_choice"),
+        )
         chunks: list[Any] = []
         if result.thought_parts:
             chunks.append(_chunk(thought_parts=result.thought_parts))
@@ -473,14 +501,20 @@ class _Completions:
                     ]
                 )
             )
-        chunks.append(
-            _chunk(
-                usage=SimpleNamespace(
-                    prompt_tokens=result.usage.input_tokens,
-                    completion_tokens=result.usage.output_tokens,
-                )
+        usage_chunk = _chunk(
+            usage=SimpleNamespace(
+                prompt_tokens=result.usage.input_tokens,
+                completion_tokens=result.usage.output_tokens,
             )
         )
+        if result.finish_reason:
+            usage_chunk.choices = [
+                SimpleNamespace(
+                    delta=SimpleNamespace(content=None, tool_calls=None, thought_parts=None),
+                    finish_reason=result.finish_reason,
+                )
+            ]
+        chunks.append(usage_chunk)
 
         async def iterate():
             for chunk in chunks:
@@ -509,21 +543,33 @@ class ManagedGeminiClient:
             await result
 
 
+def _turn_output_tokens(settings: Any, requested: int | None) -> int:
+    if requested is not None:
+        return max(1, int(requested))
+    configured = max(1, int(getattr(settings, "gemini_max_output_tokens", 4096) or 4096))
+    from app.billing.spend_cap import turn_output_limit
+
+    clamped = turn_output_limit.get()
+    if clamped is None:
+        return configured
+    return max(1, min(configured, int(clamped)))
+
+
 def managed_gemini_client(
     settings: Any,
     model: str | None,
     *,
     max_output_tokens: int | None = None,
+    thinking_level: str | None = None,
+    response_mime_type: str | None = None,
 ) -> ManagedGeminiClient:
     provider = ManagedGeminiProvider(
         project=settings.gcp_project,
         location=vertex_location_of(settings),
         model=model or settings.gemini_model,
-        max_output_tokens=(
-            max_output_tokens
-            if max_output_tokens is not None
-            else getattr(settings, "gemini_max_output_tokens", 4096)
-        ),
+        max_output_tokens=_turn_output_tokens(settings, max_output_tokens),
+        thinking_level=thinking_level,
+        response_mime_type=response_mime_type,
     )
     return ManagedGeminiClient(provider)
 

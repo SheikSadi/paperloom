@@ -8,6 +8,8 @@ or any other app behavior.
 
 from __future__ import annotations
 
+import re
+
 from app.adapters.base import Store
 from app.models import MemoryRecord
 from app.security.redact import scrub_text
@@ -17,7 +19,7 @@ MEMORY_BEGIN = "<<<PAPERLOOM_MEMORY>>>"
 MEMORY_END = "<<<END_PAPERLOOM_MEMORY>>>"
 PAGE_BEGIN = "<<<PAPERLOOM_PAGE>>>"
 PAGE_END = "<<<END_PAPERLOOM_PAGE>>>"
-QUESTION_MAX_CHARS = 180
+QUESTION_MAX_CHARS = 240
 OPENING_COUNT = 3
 FOLLOWUP_COUNT = 2
 
@@ -90,10 +92,33 @@ async def write_memory_markdown(store: Store, markdown: str) -> MemoryRecord:
     return await store.put_memory(markdown=cleaned, expected_revision=current.revision)
 
 
+QUESTION_MIN_CHARS = 12
+_QUESTION_END = re.compile(r"[?\uFF1F]['\"]?$")
+_UNSAFE_QUESTION = re.compile(r"```|[{}]|\"questions\"\s*:", re.IGNORECASE)
+_JSON_DEBRIS = re.compile(r"""\[\s*["']|["']\s*\]""")
+
+
 def clip_question(text: str) -> str | None:
     cleaned = " ".join((text or "").replace("\x00", "").split())
     if not cleaned:
         return None
     if len(cleaned) > QUESTION_MAX_CHARS:
-        cleaned = cleaned[: QUESTION_MAX_CHARS - 1].rstrip() + "…"
+        return None
     return cleaned
+
+
+def is_clean_question(text: str) -> bool:
+    cleaned = clip_question(text)
+    if not cleaned:
+        return False
+    if len(cleaned) < QUESTION_MIN_CHARS:
+        return False
+    if not _QUESTION_END.search(cleaned):
+        return False
+    if _UNSAFE_QUESTION.search(cleaned):
+        return False
+    if _JSON_DEBRIS.search(cleaned):
+        return False
+    if cleaned.lower() in {"json", "```json"}:
+        return False
+    return True

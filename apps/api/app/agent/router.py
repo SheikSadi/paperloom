@@ -13,8 +13,14 @@ from app.adapters.base import AdapterNotReady
 from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
 from app.settings.defaults import resolve_model, resolve_provider
-from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools
-from app.billing.spend_cap import open_managed_spend_hold, settle_managed_spend_hold
+from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools, turn_priced_at
+from app.billing.spend_cap import (
+    HOLD_INPUT_TOKENS_PER_STEP,
+    open_managed_spend_hold,
+    prices_stored_on_hold,
+    settle_managed_spend_hold,
+    turn_step_limit,
+)
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
@@ -109,6 +115,18 @@ def _consumed(holder: dict[str, Any]) -> tuple[int, int, int, int]:
     return int(holder["input_tokens"]), int(holder["output_tokens"]), web_calls, x_calls
 
 
+async def _hold_prices(services: Services, holder: dict[str, Any]) -> dict[str, tuple[int, int]] | None:
+    hold_id = holder.get("spend_hold_id")
+    reader = getattr(getattr(services, "billing", None), "get_managed_spend_hold", None)
+    if not hold_id or reader is None:
+        return None
+    try:
+        hold = await reader(str(hold_id))
+    except Exception:
+        return None
+    return prices_stored_on_hold(hold, str(holder.get("model") or ""))
+
+
 async def _settle_reservation(services: Services, holder: dict[str, Any], *, release_reason: str) -> None:
     """Reconcile a hold that already spent tokens or tools. Otherwise refund it."""
 
@@ -135,6 +153,7 @@ async def _settle_reservation(services: Services, holder: dict[str, Any], *, rel
                 output_tokens=output_tokens,
                 web_calls=web_calls,
                 x_calls=x_calls,
+                prices=await _hold_prices(services, holder),
             )
             meta["cost_microusd"] = cost
             await services.billing.reconcile_reservation(
@@ -207,6 +226,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         "web_billable": web_billable,
         "x_billable": x_billable,
         "paper_id": paper.id,
+        "priced_at": turn_priced_at.get(),
     }
 
     async def events():
@@ -295,6 +315,8 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             x_token=x_token,
             memory_markdown=memory.markdown if memory_enabled else None,
             memory_enabled=memory_enabled,
+            max_steps=turn_step_limit.get(),
+            input_token_budget=HOLD_INPUT_TOKENS_PER_STEP,
         ):
             if event == "usage":
                 # Record the step before any token from it is written to the client.
@@ -357,6 +379,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             output_tokens=output_tokens,
             web_calls=web_calls,
             x_calls=x_calls,
+            prices=await _hold_prices(services, holder),
         )
         usage_meta["cost_microusd"] = cost
         try:
@@ -439,6 +462,7 @@ async def _settle_spend_hold(services: Services, holder: dict[str, Any], *, rele
             output_tokens=output_tokens,
             web_calls=web_calls,
             x_calls=x_calls,
+            prices=await _hold_prices(services, holder),
         )
     await settle_managed_spend_hold(
         services,

@@ -851,6 +851,10 @@ class NoOpBillingLedger:
         del uid, amount_microusd, reason
         return {"hold_id": hold_id, "status": "pending", "idempotent": False}
 
+    async def get_managed_spend_hold(self, hold_id: str) -> dict | None:
+        del hold_id
+        return None
+
     async def reconcile_managed_spend(self, uid: str, hold_id: str, actual_cost_microusd: int) -> dict:
         del uid, actual_cost_microusd
         return {"hold_id": hold_id, "status": "settled", "idempotent": False}
