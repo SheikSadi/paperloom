@@ -594,10 +594,12 @@ async def test_free_user_in_hold_band_still_returns_402(tmp_path, monkeypatch: p
         spend={"spent_microusd": 500_000, "reserved_microusd": 0},
         user={"managed_spend_microusd": 500_000, "credit_balance_microusd": 0, "plan": "free"},
     )
-    assert response.status_code == 402
-    assert response.json()["detail"]["code"] == "managed_ai_credit_limit"
-    assert calls["vertex"] == 0
-    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 500_000
+    assert response.status_code == 200
+    assert calls["vertex"] == 1
+    holds = [doc for path, doc in backend.docs.items() if path.startswith("platform/managed_spend/holds/")]
+    assert holds and holds[0]["funding_source"] == "free"
+    assert int(holds[0]["amount_microusd"]) <= 400_000
+    assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) <= 900_000
 
 
 @pytest.mark.asyncio

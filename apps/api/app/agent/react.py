@@ -86,6 +86,7 @@ async def iter_react_events(
     x_token: str | None,
     memory_markdown: str | None = None,
     memory_enabled: bool = False,
+    max_steps: int | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     if provider.strip().lower() == "gemini" and client is None:
         yield "error", {"message": GeminiManagedProvider().refuse_message()}
@@ -122,7 +123,9 @@ async def iter_react_events(
         reported_out = output_tokens
         return {"input_tokens": delta_in, "output_tokens": delta_out}
 
-    for step in range(MAX_STEPS):
+    step_limit = MAX_STEPS if max_steps is None else max(1, int(max_steps))
+    hit_step_limit = False
+    for step in range(step_limit):
         text_parts: list[str] = []
         thought_parts: list[dict[str, Any]] = []
         tool_acc: dict[int, dict[str, Any]] = {}
@@ -246,8 +249,17 @@ async def iter_react_events(
                     "content": json.dumps(result)[:12000],
                 }
             )
+        if step == step_limit - 1 and ordered:
+            hit_step_limit = True
 
     text = "".join(assistant_parts)
+    if hit_step_limit and not text.strip():
+        text = (
+            "I stopped after the step limit for this turn. "
+            "Ask again to continue from the pages already read."
+        )
+        yield "token", {"text": text}
+        assistant_parts.append(text)
     pending = _unreported_usage()
     if pending:
         yield "usage", pending

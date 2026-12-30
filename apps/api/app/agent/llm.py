@@ -517,6 +517,18 @@ class ManagedGeminiClient:
             await result
 
 
+def _turn_output_tokens(settings: Any, requested: int | None) -> int:
+    if requested is not None:
+        return max(1, int(requested))
+    configured = max(1, int(getattr(settings, "gemini_max_output_tokens", 4096) or 4096))
+    from app.billing.spend_cap import turn_output_limit
+
+    clamped = turn_output_limit.get()
+    if clamped is None:
+        return configured
+    return max(1, min(configured, int(clamped)))
+
+
 def managed_gemini_client(
     settings: Any,
     model: str | None,
@@ -529,11 +541,7 @@ def managed_gemini_client(
         project=settings.gcp_project,
         location=vertex_location_of(settings),
         model=model or settings.gemini_model,
-        max_output_tokens=(
-            max_output_tokens
-            if max_output_tokens is not None
-            else getattr(settings, "gemini_max_output_tokens", 4096)
-        ),
+        max_output_tokens=_turn_output_tokens(settings, max_output_tokens),
         thinking_level=thinking_level,
         response_mime_type=response_mime_type,
     )

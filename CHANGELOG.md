@@ -11,7 +11,7 @@ Full history: [commits on main](https://github.com/SheikSadi/paperloom/commits/m
 
 ### Reader audit fixes and a public changelog
 
-Suggested-question pills now show complete questions, or none at all, instead of JSON fragments. The reader composer, mobile PDF, and mobile header fit small screens. Settings `#memory` scrolls to the memory section. This page is the public changelog. Hosted Gemini 3.8 Flash usage is metered at the Vertex AI standard Global rates of $1.50 input and $7.50 output per 1M tokens. Source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+Suggested-question pills now show complete questions, or none at all, instead of JSON fragments. The reader composer, mobile PDF, and mobile header fit small screens. Settings `#memory` scrolls to the memory section. This page is the public changelog. Hosted Gemini 3.8 Flash usage is metered at the Vertex AI Global rates for the time of the call: $0.75 input and $3.75 output per 1M tokens through 31 December 2026, then $1.50 and $7.50 from 1 January 2027. Source: https://cloud.google.com/vertex-ai/generative-ai/pricing. A free chat turn now reserves only what the remaining free budget can cover, so readers can keep asking until that budget is too small for a short turn.
 
 - Pull request: [#20](https://github.com/SheikSadi/paperloom/pull/20)
 

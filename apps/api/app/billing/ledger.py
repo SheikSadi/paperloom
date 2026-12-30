@@ -615,6 +615,7 @@ class FirestoreBillingLedger:
             "paid_global_spent_microusd": _spend_field(global_doc, "paid_spent_microusd"),
             "paid_global_reserved_microusd": _spend_field(global_doc, "paid_reserved_microusd"),
             "credit_balance_microusd": _credit_balance(user),
+            "plan": str(user.get("plan") or "free"),
         }
 
     async def reclaim_stale_managed_spend_holds(self) -> int:
@@ -803,6 +804,7 @@ class FirestoreBillingLedger:
         hold_path = f"platform/managed_spend/holds/{hold_id}"
 
         async def op(txn: Any) -> dict[str, Any]:
+            nonlocal actual
             hold = await txn.get(hold_path)
             user = await txn.get(user_path) or {}
             global_doc = await txn.get(global_path) or {}
@@ -812,6 +814,8 @@ class FirestoreBillingLedger:
             if status in {"settled", "released"}:
                 return {"hold_id": hold_id, "status": status, "idempotent": True}
             reserved = _spend_field(hold, "amount_microusd")
+            if reserved > 0:
+                actual = min(actual, reserved)
             funding = _hold_funding(hold)
             now = _iso(self.clock)
             if funding == "credits":

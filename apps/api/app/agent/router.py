@@ -13,8 +13,8 @@ from app.adapters.base import AdapterNotReady
 from app.agent.access import authorize_managed_gemini
 from app.agent.react import iter_react_events
 from app.settings.defaults import resolve_model, resolve_provider
-from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools
-from app.billing.spend_cap import open_managed_spend_hold, settle_managed_spend_hold
+from app.billing.metering import actual_turn_microusd, count_upstream_tools, open_credit_reservation, platform_tools, turn_priced_at
+from app.billing.spend_cap import open_managed_spend_hold, settle_managed_spend_hold, turn_step_limit
 from app.clock import utcnow_iso
 from app.factory import Services, get_services
 from app.models import MessageRecord, ThreadRecord, UsageEvent
@@ -207,6 +207,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
         "web_billable": web_billable,
         "x_billable": x_billable,
         "paper_id": paper.id,
+        "priced_at": turn_priced_at.get(),
     }
 
     async def events():
@@ -295,6 +296,7 @@ async def chat(body: ChatIn, services: Services = Depends(get_services)) -> Stre
             x_token=x_token,
             memory_markdown=memory.markdown if memory_enabled else None,
             memory_enabled=memory_enabled,
+            max_steps=turn_step_limit.get(),
         ):
             if event == "usage":
                 # Record the step before any token from it is written to the client.
@@ -432,6 +434,10 @@ async def _settle_spend_hold(services: Services, holder: dict[str, Any], *, rele
     spent = input_tokens > 0 or output_tokens > 0 or web_calls > 0 or x_calls > 0
     cost = 0
     if spent:
+        from app.billing.metering import turn_priced_at
+
+        if holder.get("priced_at") is not None:
+            turn_priced_at.set(holder["priced_at"])
         cost = actual_turn_microusd(
             services,
             model=str(holder.get("model") or ""),
