@@ -1,7 +1,7 @@
 const QUESTION_MIN_CHARS = 12;
-const QUESTION_MAX_CHARS = 180;
-const QUESTION_END = /\?['"]?$/;
-const UNSAFE_QUESTION = /```|`|[{}\[\]]|"questions"/i;
+const QUESTION_MAX_CHARS = 240;
+const QUESTION_END = /[?\uFF1F]['"]?$/;
+const UNSAFE_QUESTION = /```|[{}]|"questions"\s*:/i;
 
 export function isCleanQuestion(value: string): boolean {
   const text = value.trim().replace(/\s+/g, " ");

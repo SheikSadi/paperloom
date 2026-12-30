@@ -20,10 +20,12 @@ from app.billing.secrets import is_configured_secret
 from app.security.identity import require_uid
 
 # Google list prices, micro-USD per 1M tokens: (input, output).
-# gemini-3.8-flash $0.75 / $3.75 through 2026-12-31 (then $1.50 / $7.50).
+# Source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+# gemini-3.8-flash standard Global price from 2027-01-01: $1.50 / $7.50.
+# Introductory $0.75 / $3.75 ended 2026-12-31. Applied early so holds stay conservative.
 # gemini-4-hydrogen $1.50 / $7.50. VERTEX_LOCATION=global.
 DEFAULT_TOKEN_PRICES: dict[str, tuple[int, int]] = {
-    "gemini-3.8-flash": (750_000, 3_750_000),
+    "gemini-3.8-flash": (1_500_000, 7_500_000),
     "gemini-4-hydrogen": (1_500_000, 7_500_000),
 }
 INPUT_TOKENS_PER_STEP = 4_096

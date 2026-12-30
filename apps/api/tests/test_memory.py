@@ -122,6 +122,11 @@ def test_parse_questions_drops_json_fragments_and_fences() -> None:
     assert parse_questions('{"questions": ["short?", "This is not a question.", "Has a {brace} inside?"]}', limit=3) == []
 
 
+def test_parse_questions_rejects_unescaped_inner_quotes() -> None:
+    raw = '{"questions": ["What does the "questions" field mean in this dataset?"]}'
+    assert parse_questions(raw, limit=3) == []
+
+
 def test_suggestion_hold_covers_the_raised_output_cap() -> None:
     hold = estimate_suggestion_microusd("gemini-3.8-flash", margin_pct=25)
     worst = token_cost_microusd(

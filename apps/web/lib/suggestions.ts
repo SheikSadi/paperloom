@@ -21,17 +21,26 @@ export function followupAnswerIndex(messages: { role: string; content: string }[
   return messages.filter((message) => message.role === "assistant" && message.content.trim()).length;
 }
 
+const EMPTY_FOLLOWUPS = "empty";
+
+function cacheHasInvalidFragments(value: unknown): boolean {
+  if (!Array.isArray(value)) return true;
+  return value.some((item) => typeof item !== "string" || !cleanQuestions([item], 1).length);
+}
+
 export function readFollowupCache(key: string): string[] | null {
   if (typeof sessionStorage === "undefined") return null;
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return null;
-    const questions = asQuestions(JSON.parse(raw) as unknown);
-    if (!questions.length) {
+    if (raw === EMPTY_FOLLOWUPS) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed) && parsed.length === 0) return [];
+    if (cacheHasInvalidFragments(parsed)) {
       sessionStorage.removeItem(key);
       return null;
     }
-    return questions;
+    return asQuestions(parsed);
   } catch {
     return null;
   }
@@ -40,7 +49,7 @@ export function readFollowupCache(key: string): string[] | null {
 export function writeFollowupCache(key: string, questions: string[]): void {
   if (typeof sessionStorage === "undefined") return;
   try {
-    sessionStorage.setItem(key, JSON.stringify(questions));
+    sessionStorage.setItem(key, questions.length ? JSON.stringify(questions) : EMPTY_FOLLOWUPS);
   } catch {
     /* Private mode can refuse session storage. */
   }
@@ -48,7 +57,7 @@ export function writeFollowupCache(key: string, questions: string[]): void {
 
 export function loadFollowupsOnce(key: string, fetcher: () => Promise<string[]>): Promise<string[]> {
   const cached = readFollowupCache(key);
-  if (cached?.length) return Promise.resolve(cached);
+  if (cached) return Promise.resolve(cached);
   const pending = followupInflight.get(key);
   if (pending) return pending;
   const request = fetcher()

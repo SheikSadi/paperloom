@@ -44,7 +44,6 @@ from app.settings.defaults import resolve_model, resolve_provider
 logger = logging.getLogger(__name__)
 
 _JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
-_COMPLETE_STRING = re.compile(r"\"((?:\\.|[^\"\\])*)\"")
 _LOOKS_STRUCTURED = re.compile(r"```|^\s*[\{\[]|\"questions\"\s*:", re.IGNORECASE | re.MULTILINE)
 
 SUGGESTION_SYSTEM = """You write short questions a researcher might tap to ask about one paper.
@@ -63,25 +62,79 @@ def _strip_fences(text: str) -> str:
     return stripped.strip()
 
 
-def _decode_json_string(raw: str) -> str | None:
-    try:
-        value = json.loads(f"\"{raw}\"")
-    except json.JSONDecodeError:
-        return None
-    return value if isinstance(value, str) else None
+def _skip_ws(text: str, index: int) -> int:
+    while index < len(text) and text[index] in " \t\r\n":
+        index += 1
+    return index
+
+
+def _read_json_string(text: str, index: int) -> tuple[str | None, int]:
+    """Read one JSON string starting at index. Returns (value, next index) or (None, index)."""
+
+    if index >= len(text) or text[index] != '"':
+        return None, index
+    cursor = index + 1
+    escaped = False
+    while cursor < len(text):
+        char = text[cursor]
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            raw = text[index : cursor + 1]
+            try:
+                value = json.loads(raw)
+            except json.JSONDecodeError:
+                return None, index
+            return (value if isinstance(value, str) else None), cursor + 1
+        cursor += 1
+    return None, index
 
 
 def _questions_from_truncated_json(text: str) -> list[str]:
-    """Recover complete question strings from a cut-off JSON object or array."""
+    """Recover complete array-position strings from a cut-off questions payload.
+
+    A recovered string must sit after ``[`` or ``,`` and be followed by ``,``,
+    ``]``, or the end of input. An unescaped inner quote makes the boundaries
+    ambiguous, so recovery returns nothing.
+    """
 
     marker = re.search(r"\"questions\"\s*:\s*\[", text)
-    region = text[marker.end() :] if marker else text
+    if marker:
+        index = marker.end()
+    else:
+        start = text.find("[")
+        if start < 0:
+            return []
+        index = start + 1
+
     recovered: list[str] = []
-    for match in _COMPLETE_STRING.finditer(region):
-        decoded = _decode_json_string(match.group(1))
-        if decoded:
-            recovered.append(decoded)
-    return recovered
+    expect_value = True
+    while True:
+        index = _skip_ws(text, index)
+        if index >= len(text):
+            return recovered
+        if text[index] == "]":
+            return recovered
+        if not expect_value:
+            if text[index] != ",":
+                return []
+            index += 1
+            expect_value = True
+            continue
+        if text[index] == ",":
+            return []
+        value, next_index = _read_json_string(text, index)
+        if value is None:
+            # An unclosed string is a truncated reply. Keep earlier complete items.
+            return recovered
+        after = _skip_ws(text, next_index)
+        if after < len(text) and text[after] not in ",]":
+            return []
+        recovered.append(value)
+        index = next_index
+        expect_value = False
 
 
 def parse_questions(raw: str, *, limit: int) -> list[str]:

@@ -356,7 +356,7 @@ async def test_paid_turns_do_not_increment_free_global_spend_or_lock_free_users(
     backend.docs["users/user-free"]["credit_balance_microusd"] = 0
     backend.docs["users/user-free"]["managed_spend_microusd"] = 0
     backend.docs["platform/managed_spend"] = {
-        "spent_microusd": 700_000,
+        "spent_microusd": 400_000,
         "reserved_microusd": 0,
         "paid_spent_microusd": 0,
         "paid_reserved_microusd": 0,
@@ -373,7 +373,7 @@ async def test_paid_turns_do_not_increment_free_global_spend_or_lock_free_users(
                 json={"paper_id": paid_paper.id, "message": "Paid turn"},
             )
             assert paid.status_code == 200
-            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 700_000
+            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) == 400_000
             assert int(backend.docs["platform/managed_spend"].get("paid_spent_microusd") or 0) > 0
             assert int(backend.docs["users/user-paid"].get("managed_spend_microusd") or 0) == 0
 
@@ -384,7 +384,7 @@ async def test_paid_turns_do_not_increment_free_global_spend_or_lock_free_users(
             )
             assert free.status_code == 200
             assert calls["vertex"] == 2
-            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) > 700_000
+            assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) > 400_000
             assert int(backend.docs["platform/managed_spend"]["spent_microusd"]) < 900_000
 
 
@@ -494,7 +494,7 @@ async def test_stale_paid_and_free_holds_restore_only_matching_counters() -> Non
 
 
 def _band_settings(tmp_path) -> Settings:
-    """Hold is ~$0.459, so $0.50 free spend sits inside ($0.90 - hold, $0.90)."""
+    """Hold is about $0.83 at the 2027 Flash rates, so $0.50 free spend sits inside ($0.90 - hold, $0.90)."""
 
     return _settings(
         tmp_path,

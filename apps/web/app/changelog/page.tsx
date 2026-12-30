@@ -49,9 +49,7 @@ export default function ChangelogPage() {
                 >
                   {entry.label ?? "Source change"}
                 </a>
-              ) : (
-                <p className="mt-3 text-sm text-muted">This change is the current release note.</p>
-              )}
+              ) : null}
             </li>
           ))}
         </ol>

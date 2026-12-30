@@ -432,7 +432,7 @@ def test_hold_covers_thinking_tokens_and_tool_fees() -> None:
     flash = estimate_managed_hold_microusd(settings, "gemini-3.8-flash")
     hydrogen = estimate_managed_hold_microusd(settings, "gemini-4-hydrogen")
     assert flash > 0
-    assert hydrogen > flash
+    assert hydrogen == flash
     assert hydrogen <= 900_000
     bare = estimate_managed_hold_microusd(
         Settings(managed_margin_pct=25, gemini_max_output_tokens=4096, web_search_microusd=0, x_search_microusd=0),

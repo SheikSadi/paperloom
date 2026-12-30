@@ -62,6 +62,32 @@ test("loadFollowupsOnce reuses one in-flight request and then the cache", async 
   assert.equal(calls, 1);
 });
 
+test("a cached empty follow-up list is a hit and does not refetch", async () => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    },
+  });
+  const key = followupCacheKey("t_empty", 1, "Self-attention replaces recurrence.");
+  writeFollowupCache(key, []);
+  assert.equal(store.get(key), "empty");
+  let calls = 0;
+  const questions = await loadFollowupsOnce(key, async () => {
+    calls += 1;
+    return ["Which page supports that claim?"];
+  });
+  assert.deepEqual(questions, []);
+  assert.equal(calls, 0);
+});
+
 test("cached JSON fragments are dropped and fetched again", async () => {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "sessionStorage", {

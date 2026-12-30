@@ -15,7 +15,7 @@ export function TopBar({ trailing }: { trailing?: ReactNode }) {
         <span className="hidden font-display text-lg tracking-tight min-[360px]:inline">PaperLoom</span>
       </Link>
       <nav className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-0.5 text-xs text-muted sm:gap-2 sm:text-sm">
-        {trailing ? <span className="hidden sm:contents">{trailing}</span> : null}
+        {trailing}
         <a
           href="/changelog"
           className="inline-flex min-h-11 items-center justify-center rounded-sm px-1 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine sm:px-1.5"

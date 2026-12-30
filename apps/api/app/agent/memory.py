@@ -19,7 +19,7 @@ MEMORY_BEGIN = "<<<PAPERLOOM_MEMORY>>>"
 MEMORY_END = "<<<END_PAPERLOOM_MEMORY>>>"
 PAGE_BEGIN = "<<<PAPERLOOM_PAGE>>>"
 PAGE_END = "<<<END_PAPERLOOM_PAGE>>>"
-QUESTION_MAX_CHARS = 180
+QUESTION_MAX_CHARS = 240
 OPENING_COUNT = 3
 FOLLOWUP_COUNT = 2
 
@@ -93,8 +93,8 @@ async def write_memory_markdown(store: Store, markdown: str) -> MemoryRecord:
 
 
 QUESTION_MIN_CHARS = 12
-_QUESTION_END = re.compile(r"\?['\"]?$")
-_UNSAFE_QUESTION = re.compile(r"```|`|[{}\[\]]|\"questions\"", re.IGNORECASE)
+_QUESTION_END = re.compile(r"[?\uFF1F]['\"]?$")
+_UNSAFE_QUESTION = re.compile(r"```|[{}]|\"questions\"\s*:", re.IGNORECASE)
 
 
 def clip_question(text: str) -> str | None:

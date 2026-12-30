@@ -9,3 +9,5 @@
 **/*.tfstate.*
 .env
 .env.*
+**/.env
+**/.env.*
