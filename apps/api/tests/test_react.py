@@ -241,3 +241,139 @@ async def test_missing_api_key_and_gemini_stub_do_not_call_a_model(paper_store) 
 
 def test_extract_citations_is_stable() -> None:
     assert extract_citations("See [p. 2] and again [p. 2], then [p. 14].") == [2, 14]
+
+
+@pytest.mark.asyncio
+async def test_one_step_turn_preloads_pages_and_answers_without_tools(paper_store) -> None:
+    from app.agent.react import FINAL_STEP_INSTRUCTION, estimate_tokens
+    from app.billing.spend_cap import HOLD_INPUT_TOKENS_PER_STEP
+
+    store, paper = paper_store
+    client = _Client([[_chunk(content="Self-attention replaces recurrence [p. 1].")]])
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+            input_token_budget=HOLD_INPUT_TOKENS_PER_STEP,
+        )
+    ]
+    call = client.chat.completions.calls[0]
+    assert call["tools"] is None
+    joined = "\n".join(str(item.get("content") or "") for item in call["messages"])
+    assert "self-attention" in joined or "Attention" in joined
+    assert "[p. 1]" in joined
+    assert FINAL_STEP_INSTRUCTION in joined
+    assert estimate_tokens(joined) <= HOLD_INPUT_TOKENS_PER_STEP
+    assert not any(name == "tool_start" for name, _data in events)
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Self-attention replaces recurrence [p. 1]." in text
+    citations = next(data for name, data in events if name == "citations")
+    assert citations["pages"] == [1]
+
+
+@pytest.mark.asyncio
+async def test_final_step_answers_without_a_tool_call(paper_store) -> None:
+    store, paper = paper_store
+    rounds = [
+        [
+            _chunk(
+                tool_calls=[
+                    _tool(0, "call_search", "search_paper", '{"query":"attention","top_k":3}')
+                ]
+            )
+        ],
+        [_chunk(content="Self-attention replaces recurrence [p. 1].")],
+    ]
+    client = _Client(rounds)
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=2,
+        )
+    ]
+    assert client.chat.completions.calls[0]["tools"]
+    assert client.chat.completions.calls[1]["tools"] is None
+    assert sum(1 for name, _data in events if name == "tool_start") == 1
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Self-attention replaces recurrence [p. 1]." in text
+
+
+@pytest.mark.asyncio
+async def test_step_limit_and_length_limit_are_announced(paper_store) -> None:
+    from app.agent.react import STEP_LIMIT_NOTICE, TRUNCATED_NOTICE
+
+    store, paper = paper_store
+    limited = _Client(
+        [
+            [
+                _chunk(content="Partial answer so far."),
+                _chunk(
+                    tool_calls=[
+                        _tool(0, "call_search", "search_paper", '{"query":"attention","top_k":3}')
+                    ]
+                ),
+            ]
+        ]
+    )
+    # The final step is sent without tools. A model that still returns a tool
+    # call leaves the partial text, and the stop notice must still appear.
+    events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=limited,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+        )
+    ]
+    text = "".join(data["text"] for name, data in events if name == "token")
+    assert "Partial answer so far." in text
+    assert STEP_LIMIT_NOTICE in text
+    assert not any(name == "tool_start" for name, _data in events)
+
+    cut = SimpleNamespace(
+        choices=[SimpleNamespace(delta=SimpleNamespace(content="Cut off mid", tool_calls=None), finish_reason="MAX_TOKENS")]
+    )
+    truncated_client = _Client([[cut]])
+    truncated_events = [
+        event
+        async for event in iter_react_events(
+            store=store,
+            paper=paper,
+            history=[],
+            user_message="What replaces recurrence?",
+            client=truncated_client,
+            model="gpt-4o-mini",
+            provider="openai",
+            exa_key=None,
+            x_token=None,
+            max_steps=1,
+        )
+    ]
+    truncated_text = "".join(data["text"] for name, data in truncated_events if name == "token")
+    assert "Cut off mid" in truncated_text
+    assert TRUNCATED_NOTICE in truncated_text

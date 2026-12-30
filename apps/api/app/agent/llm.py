@@ -55,6 +55,7 @@ class GeminiResult:
     tool_calls: list[dict[str, Any]]
     usage: TokenUsage
     thought_parts: list[dict[str, Any]] = field(default_factory=list)
+    finish_reason: str = ""
 
 
 def resolve_gemini_model(model: str | None) -> str:
@@ -281,6 +282,17 @@ def _usage_of(response: Any) -> TokenUsage:
     )
 
 
+def _finish_reason_of(response: Any) -> str:
+    candidates = _attr(response, "candidates") or []
+    if not candidates:
+        return ""
+    reason = _attr(candidates[0], "finish_reason", "finishReason")
+    if reason is None:
+        return ""
+    name = getattr(reason, "name", None) or getattr(reason, "value", None) or reason
+    return str(name).rsplit(".", 1)[-1].strip().upper()
+
+
 def _text_of(response: Any) -> str:
     try:
         text = response.text
@@ -428,6 +440,7 @@ class ManagedGeminiProvider:
             tool_calls=_calls_of(response),
             usage=_usage_of(response),
             thought_parts=_thought_parts_of(response),
+            finish_reason=_finish_reason_of(response),
         )
 
 
@@ -481,14 +494,20 @@ class _Completions:
                     ]
                 )
             )
-        chunks.append(
-            _chunk(
-                usage=SimpleNamespace(
-                    prompt_tokens=result.usage.input_tokens,
-                    completion_tokens=result.usage.output_tokens,
-                )
+        usage_chunk = _chunk(
+            usage=SimpleNamespace(
+                prompt_tokens=result.usage.input_tokens,
+                completion_tokens=result.usage.output_tokens,
             )
         )
+        if result.finish_reason:
+            usage_chunk.choices = [
+                SimpleNamespace(
+                    delta=SimpleNamespace(content=None, tool_calls=None, thought_parts=None),
+                    finish_reason=result.finish_reason,
+                )
+            ]
+        chunks.append(usage_chunk)
 
         async def iterate():
             for chunk in chunks:

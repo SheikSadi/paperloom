@@ -1038,3 +1038,111 @@ async def test_free_chat_hold_follows_remaining_budget(tmp_path, monkeypatch: py
     refused = await chat()
     assert refused.status_code == 402
     assert calls["vertex"] == before
+
+
+@pytest.mark.asyncio
+async def test_in_flight_hold_returns_busy_instead_of_the_limit(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.billing.spend_cap import MIN_TURN_OUTPUT_TOKENS, turn_hold_microusd
+
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    settings = _settings(tmp_path, gemini_max_output_tokens=4096, managed_margin_pct=25)
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=_Vault("gemini-3.8-flash"),
+        billing=ledger,
+        billing_enabled=True,
+    )
+    calls = {"vertex": 0}
+    _install_gemini(monkeypatch, calls)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    with as_user("user-a"):
+        paper = await _seed_paper(store, "p_aaaaaaaaaaaaaaa8")
+    minimum = turn_hold_microusd(
+        settings, "gemini-3.8-flash", steps=1, max_output_tokens=MIN_TURN_OUTPUT_TOKENS
+    )
+    reserved = 900_000 - (minimum - 1)
+    backend.docs["users/user-a"]["managed_spend_microusd"] = 0
+    backend.docs["users/user-a"]["managed_spend_reserved_microusd"] = reserved
+    backend.docs["platform/managed_spend"] = {"spent_microusd": 0, "reserved_microusd": reserved}
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(
+                "/api/agent/chat",
+                headers=headers,
+                json={"paper_id": paper.id, "message": "Busy turn"},
+            )
+    assert response.status_code == 429
+    assert response.json()["detail"]["code"] == "managed_ai_spend_busy"
+    assert "Retry in a moment" in response.json()["detail"]["message"]
+    assert calls["vertex"] == 0
+
+
+@pytest.mark.asyncio
+async def test_hold_stores_the_call_time_price_for_settlement(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    from app.billing.metering import turn_priced_at
+
+    backend = MemoryFirestore()
+    store = FirestoreStore(backend)
+    ledger = FirestoreBillingLedger(backend, daily_limit=20)
+    settings = _settings(tmp_path, gemini_max_output_tokens=16, managed_margin_pct=0)
+    services = Services(
+        settings=settings,
+        store=store,
+        blobs=_Blobs(),
+        vault=_Vault("gemini-3.8-flash"),
+        billing=ledger,
+        billing_enabled=True,
+    )
+    calls = {"vertex": 0}
+    _install_gemini(monkeypatch, calls)
+
+    async def fake_build(_settings: Settings) -> Services:
+        return services
+
+    monkeypatch.setattr("app.main.build_services", fake_build)
+    monkeypatch.setattr(
+        "app.billing.spend_cap.utcnow",
+        lambda: datetime(2026, 12, 31, 23, 59, tzinfo=timezone.utc),
+    )
+    with as_user("user-a"):
+        paper = await _seed_paper(store, "p_aaaaaaaaaaaaaaa9")
+    app = create_app(settings)
+    headers = {"X-PaperLoom-User-Token": sign_user_token("test-secret", "user-a", "a@example.com")}
+    token = turn_priced_at.set(None)
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post(
+                    "/api/agent/chat",
+                    headers=headers,
+                    json={"paper_id": paper.id, "message": "Price turn"},
+                )
+    finally:
+        turn_priced_at.reset(token)
+    assert response.status_code == 200
+    holds = [doc for path, doc in backend.docs.items() if path.startswith("platform/managed_spend/holds/")]
+    assert holds
+    assert holds[0]["price_input_microusd"] == 750_000
+    assert holds[0]["price_output_microusd"] == 3_750_000
+    spent = int(backend.docs["users/user-a"]["managed_spend_microusd"])
+    from app.billing.metering import token_cost_microusd
+
+    assert spent == token_cost_microusd(
+        "gemini-3.8-flash",
+        120,
+        30,
+        margin_pct=0,
+        prices={"gemini-3.8-flash": (750_000, 3_750_000)},
+    )

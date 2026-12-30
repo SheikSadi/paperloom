@@ -408,6 +408,8 @@ async def generate_suggestions(
                 logger.info("suggestion client close failed")
         cost = 0
         if completed or input_tokens or output_tokens or questions:
+            from app.billing.spend_cap import stored_hold_prices
+
             cost = actual_turn_microusd(
                 services,
                 model=model,
@@ -415,6 +417,7 @@ async def generate_suggestions(
                 output_tokens=output_tokens,
                 web_calls=0,
                 x_calls=0,
+                prices=await stored_hold_prices(services, spend_hold_id, model),
             )
             if cost <= 0:
                 cost = estimate_suggestion_microusd(

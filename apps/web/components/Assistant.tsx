@@ -316,6 +316,7 @@ export function Assistant({
               message={billingBlock.message}
               compact
               unavailable={billingBlock.code === "managed_ai_spend_unavailable"}
+              busy={billingBlock.code === "managed_ai_spend_busy"}
             />
           ) : (
             <div className="rounded-xl border border-clay/30 bg-[#f8ece7] px-3 py-3 text-sm leading-6 text-ink">

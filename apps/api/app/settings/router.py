@@ -248,6 +248,8 @@ async def smoke_test(
         assert result is not None
         cost = 0
         if result.ok or result.input_tokens or result.output_tokens:
+            from app.billing.spend_cap import stored_hold_prices
+
             cost = actual_turn_microusd(
                 services,
                 model=model,
@@ -255,6 +257,7 @@ async def smoke_test(
                 output_tokens=result.output_tokens,
                 web_calls=0,
                 x_calls=0,
+                prices=await stored_hold_prices(services, spend_hold_id, model),
             )
         await settle_managed_spend_hold(
             services,

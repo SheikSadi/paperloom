@@ -344,6 +344,7 @@ def actual_turn_microusd(
     output_tokens: int,
     web_calls: int,
     x_calls: int,
+    prices: dict[str, tuple[int, int]] | None = None,
 ) -> int:
     settings = getattr(services, "settings")
     return token_cost_microusd(
@@ -351,7 +352,7 @@ def actual_turn_microusd(
         input_tokens,
         output_tokens,
         margin_pct=int(getattr(settings, "managed_margin_pct", 25)),
-        prices=prices_from_settings(settings, at=turn_priced_at.get()),
+        prices=prices if prices is not None else prices_from_settings(settings, at=turn_priced_at.get()),
     ) + tool_cost_microusd(
         web_calls,
         x_calls,

@@ -36,6 +36,7 @@ from app.security.identity import require_uid
 turn_spend_funding: ContextVar[str] = ContextVar("paperloom_turn_spend_funding", default="free")
 
 CAP_CODE = "managed_ai_credit_limit"
+BUSY_CODE = "managed_ai_spend_busy"
 UNAVAILABLE_CODE = "managed_ai_spend_unavailable"
 LOCAL_SETUP_URL = "https://github.com/SheikSadi/paperloom#run-locally-with-ollama"
 BYOK_SETTINGS_PATH = "/settings#byok"
@@ -48,6 +49,7 @@ UNAVAILABLE_MESSAGE = (
     "Managed AI spend could not be verified, so managed Gemini is paused. "
     "Use your own API key in Settings, or run PaperLoom locally."
 )
+BUSY_MESSAGE = "Managed AI is busy with another request. Retry in a moment."
 
 MICROUSD_PER_USD = 1_000_000
 # Conservative per-step input bound. 4,096 under-counts a paper-sized prompt.
@@ -164,6 +166,54 @@ def raise_cap(payload: dict[str, Any]) -> None:
 
 def raise_unavailable(payload: dict[str, Any] | None = None) -> None:
     raise HTTPException(status_code=503, detail=payload or unavailable_payload())
+
+
+def busy_payload() -> dict[str, Any]:
+    return {"code": BUSY_CODE, "message": BUSY_MESSAGE}
+
+
+def raise_busy() -> None:
+    raise HTTPException(status_code=429, detail=busy_payload())
+
+
+def budget_held_by_other_request(settings: object, state: dict[str, Any], minimum_microusd: int) -> bool:
+    """True when settled spend still leaves room, but in-flight holds do not."""
+
+    block = block_microusd(settings)
+    user_spent = max(0, int(state.get("user_spent_microusd") or 0))
+    user_reserved = max(0, int(state.get("user_reserved_microusd") or 0))
+    global_spent = max(0, int(state.get("global_spent_microusd") or 0))
+    global_reserved = max(0, int(state.get("global_reserved_microusd") or 0))
+    if user_reserved <= 0 and global_reserved <= 0:
+        return False
+    user_fits_without_holds = block - user_spent >= minimum_microusd
+    global_fits_without_holds = block - global_spent >= minimum_microusd
+    return user_fits_without_holds and global_fits_without_holds
+
+
+async def stored_hold_prices(services: object, hold_id: str | None, model: str) -> dict[str, tuple[int, int]] | None:
+    reader = getattr(getattr(services, "billing", None), "get_managed_spend_hold", None)
+    if not hold_id or reader is None:
+        return None
+    try:
+        hold = await reader(hold_id)
+    except Exception:
+        return None
+    return prices_stored_on_hold(hold, model)
+
+
+def prices_stored_on_hold(hold: dict[str, Any] | None, model: str) -> dict[str, tuple[int, int]] | None:
+    if not isinstance(hold, dict):
+        return None
+    try:
+        input_price = int(hold.get("price_input_microusd") or 0)
+        output_price = int(hold.get("price_output_microusd") or 0)
+    except (TypeError, ValueError):
+        return None
+    if input_price <= 0 and output_price <= 0:
+        return None
+    stored_model = str(hold.get("price_model") or model or "")
+    return {stored_model: (input_price, output_price), model: (input_price, output_price)}
 
 
 def applies_to(services: object) -> bool:
@@ -414,6 +464,18 @@ async def open_managed_spend_hold(
                 prices=prices,
             )
             if fitted is None:
+                minimum = turn_hold_microusd(
+                    settings,
+                    model,
+                    steps=MIN_TURN_STEPS,
+                    max_output_tokens=min(
+                        MIN_TURN_OUTPUT_TOKENS,
+                        max(1, int(getattr(settings, "gemini_max_output_tokens", 4096))),
+                    ),
+                    prices=prices,
+                )
+                if budget_held_by_other_request(settings, state, minimum):
+                    raise_busy()
                 user_spent = int(state.get("user_spent_microusd") or 0)
                 user_reserved = int(state.get("user_reserved_microusd") or 0)
                 global_spent = int(state.get("global_spent_microusd") or 0)
@@ -436,6 +498,11 @@ async def open_managed_spend_hold(
     from uuid import uuid4
 
     hold_id = f"s_{uuid4().hex[:16]}"
+    pair = prices.get(model) or prices.get("gemini-3.8-flash") or (0, 0)
+    from app.agent.llm import resolve_gemini_model
+
+    resolved = resolve_gemini_model(model)
+    pair = prices.get(resolved) or prices.get(model) or pair
     try:
         reserved = await reserve(
             uid,
@@ -447,6 +514,10 @@ async def open_managed_spend_hold(
             model=model,
             paid_cap_microusd=paid_cap_microusd(settings),
             paid_block_microusd=paid_block_microusd(settings),
+            priced_at=priced_at.replace(microsecond=0).isoformat(),
+            price_input_microusd=pair[0],
+            price_output_microusd=pair[1],
+            price_model=resolved,
         )
         funding = "free"
         if isinstance(reserved, dict) and str(reserved.get("funding_source") or "") == "credits":
@@ -480,6 +551,10 @@ async def open_managed_spend_hold(
                         model=model,
                         paid_cap_microusd=paid_cap_microusd(settings),
                         paid_block_microusd=paid_block_microusd(settings),
+                        priced_at=priced_at.replace(microsecond=0).isoformat(),
+                        price_input_microusd=pair[0],
+                        price_output_microusd=pair[1],
+                        price_model=resolved,
                     )
                     funding = "free"
                     if isinstance(reserved, dict) and str(reserved.get("funding_source") or "") == "credits":
@@ -487,9 +562,37 @@ async def open_managed_spend_hold(
                     turn_spend_funding.set(funding)
                     return hold_id
                 except ManagedSpendCapReached as retry_exc:
+                    try:
+                        state = await read_managed_spend(services, uid)
+                    except ManagedSpendUnavailable:
+                        state = {}
+                    minimum = turn_hold_microusd(
+                        settings,
+                        model,
+                        steps=MIN_TURN_STEPS,
+                        max_output_tokens=MIN_TURN_OUTPUT_TOKENS,
+                        prices=prices,
+                    )
+                    if state and budget_held_by_other_request(settings, state, minimum):
+                        raise_busy()
                     raise_cap(retry_exc.payload)
                 except ManagedSpendUnavailable as retry_exc:
                     raise_unavailable(retry_exc.payload)
+        try:
+            state = await read_managed_spend(services, uid)
+        except ManagedSpendUnavailable:
+            state = {}
+        minimum = amount
+        if kind == "managed_turn":
+            minimum = turn_hold_microusd(
+                settings,
+                model,
+                steps=MIN_TURN_STEPS,
+                max_output_tokens=MIN_TURN_OUTPUT_TOKENS,
+                prices=prices,
+            )
+        if state and budget_held_by_other_request(settings, state, minimum):
+            raise_busy()
         raise_cap(exc.payload)
     except ManagedSpendUnavailable as exc:
         raise_unavailable(exc.payload)
