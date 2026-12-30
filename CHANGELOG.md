@@ -13,7 +13,7 @@ Full history: [commits on main](https://github.com/SheikSadi/paperloom/commits/m
 
 Suggested-question pills now show complete questions, or none at all, instead of JSON fragments. The reader composer, mobile PDF, and mobile header fit small screens. Settings `#memory` scrolls to the memory section. This page is the public changelog.
 
-- Pull request: this change
+- Pull request: [#20](https://github.com/SheikSadi/paperloom/pull/20)
 
 ## 2026-12-20
 
