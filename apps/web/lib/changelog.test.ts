@@ -29,12 +29,12 @@ The first desk.
   assert.match(entries[0]?.summary ?? "", /Pills show real questions/);
 });
 
-test("repo changelog includes merged pull requests 1 through 18", () => {
+test("repo changelog includes merged pull requests 1 through 20", () => {
   const entries = loadChangelog();
   const labels = entries.map((entry) => entry.label);
-  for (let number = 1; number <= 18; number += 1) {
+  for (let number = 1; number <= 20; number += 1) {
     assert.equal(labels.includes(`PR #${number}`), true, `missing PR #${number}`);
   }
-  assert.equal(labels.includes("PR #19"), false);
-  assert.equal(entries[0]?.date, "2026-12-30");
+  assert.equal(entries[0]?.date, "2027-01-01");
+  assert.equal(entries[0]?.label, "PR #19");
 });

@@ -5,6 +5,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
+from app.agent.react import public_tool_trace
 from app.factory import Services, get_services
 from app.papers.arxiv import ArxivError, search_arxiv
 from app.papers.headers import content_disposition
@@ -187,7 +188,7 @@ async def get_thread(thread_id: str, services: Services = Depends(get_services))
                 "role": message.role,
                 "content": message.content,
                 "citations": message.citations,
-                "tool_trace": message.tool_trace,
+                "tool_trace": public_tool_trace(message.tool_trace),
                 "created_at": message.created_at,
             }
             for message in messages

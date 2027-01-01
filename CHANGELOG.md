@@ -7,6 +7,14 @@ Each entry names the GitHub pull request that landed the change.
 
 Full history: [commits on main](https://github.com/SheikSadi/paperloom/commits/main) · [pull requests](https://github.com/SheikSadi/paperloom/pulls?q=is%3Apr)
 
+## 2027-01-01
+
+### Step-limit pause and Continue
+
+If a research turn uses its steps without a finished answer, the assistant keeps the tool work and says it paused. Continue resumes from that saved progress instead of starting over or leaving a blank reply.
+
+- Pull request: [#19](https://github.com/SheikSadi/paperloom/pull/19)
+
 ## 2026-12-30
 
 ### Reader audit fixes and a public changelog

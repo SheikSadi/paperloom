@@ -13,6 +13,7 @@ import { dedupeThreadMessages, shouldClearStreamError } from "@/lib/chat-message
 import { shouldShowAssistantCopy } from "@/lib/copy-response";
 import { isManagedCapCode } from "@/lib/managed-cap";
 import { cleanQuestions } from "@/lib/questions";
+import { assistantDisplayText, CONTINUE_MESSAGE, isStepLimitPause } from "@/lib/step-limit";
 import { followupAnswerIndex, followupCacheKey, loadFollowupsOnce } from "@/lib/suggestions";
 import type { ChatMessage, MemoryView, Quote, SuggestionView, ToolTrace } from "@/lib/types";
 
@@ -113,8 +114,9 @@ export function Assistant({
   }, [paperId, personalization, memoryReady, streaming, messages.length]);
 
   const lastMessage = messages[messages.length - 1];
+  const lastPaused = Boolean(lastMessage && isStepLimitPause(lastMessage));
   const followupContent =
-    lastMessage && lastMessage.role === "assistant" && lastMessage.content.trim()
+    lastMessage && lastMessage.role === "assistant" && lastMessage.content.trim() && !lastPaused
       ? lastMessage.content.trim()
       : null;
   const followupIndex = followupContent ? followupAnswerIndex(messages) : 0;
@@ -309,6 +311,7 @@ export function Assistant({
               streaming={streaming}
               isLastMessage={index === messages.length - 1}
               onJump={onJump}
+              onContinue={() => void send(CONTINUE_MESSAGE)}
               pageCount={pageCount}
             />
           ),
@@ -350,7 +353,7 @@ export function Assistant({
           )
         ) : null}
         {error ? <p className="text-sm text-clay">{error}</p> : null}
-        {!streaming && messages.length > 0 && messages[messages.length - 1]?.role === "assistant" ? (
+        {!streaming && !lastPaused && messages.length > 0 && messages[messages.length - 1]?.role === "assistant" ? (
           <QuestionPills
             questions={followups}
             disabled={streaming}
@@ -421,18 +424,22 @@ function AssistantTurn({
   streaming,
   isLastMessage,
   onJump,
+  onContinue,
   pageCount,
 }: {
   message: ChatMessage;
   streaming: boolean;
   isLastMessage: boolean;
   onJump: (page: number) => void;
+  onContinue: () => void;
   pageCount?: number;
 }) {
   const answerHost = useRef<HTMLDivElement>(null);
+  const displayText = assistantDisplayText(message);
+  const paused = isStepLimitPause(message);
   const showCopy = shouldShowAssistantCopy({
     role: message.role,
-    content: message.content,
+    content: displayText,
     streaming,
     isLastMessage,
   });
@@ -446,16 +453,25 @@ function AssistantTurn({
           ))}
         </div>
       ) : null}
-      {message.content ? (
+      {displayText ? (
         <div ref={answerHost}>
-          <CitedText text={message.content} onJump={onJump} pageCount={pageCount} />
+          <CitedText text={displayText} onJump={onJump} pageCount={pageCount} />
         </div>
       ) : streaming ? (
         <p className="text-sm text-muted">Reading…</p>
       ) : null}
+      {paused && isLastMessage && !streaming ? (
+        <button
+          type="button"
+          onClick={onContinue}
+          className="rounded-full bg-ink px-3 py-1.5 text-sm text-sheet"
+        >
+          Continue
+        </button>
+      ) : null}
       {showCopy ? (
         <CopyResponseActions
-          markdown={message.content}
+          markdown={displayText}
           getAnswerElement={() => answerHost.current?.querySelector("[data-answer-root]") ?? null}
         />
       ) : null}
