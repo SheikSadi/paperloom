@@ -8,6 +8,8 @@ whole reservation.
 """
 
 import json
+from contextvars import ContextVar
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -20,18 +22,36 @@ from app.billing.secrets import is_configured_secret
 from app.security.identity import require_uid
 
 # Google list prices, micro-USD per 1M tokens: (input, output).
-# gemini-3.8-flash $0.75 / $3.75 through 2026-12-31 (then $1.50 / $7.50).
+# Source: https://cloud.google.com/vertex-ai/generative-ai/pricing
+# gemini-3.8-flash Global introductory price through 2026-12-31: $0.75 / $3.75.
+# gemini-3.8-flash Global standard price from 2027-01-01T00:00:00Z: $1.50 / $7.50.
 # gemini-4-hydrogen $1.50 / $7.50. VERTEX_LOCATION=global.
+FLASH_PRICE_SWITCH = datetime(2027, 1, 1, tzinfo=timezone.utc)
+FLASH_INTRO_PRICES = (750_000, 3_750_000)
+FLASH_STANDARD_PRICES = (1_500_000, 7_500_000)
 DEFAULT_TOKEN_PRICES: dict[str, tuple[int, int]] = {
-    "gemini-3.8-flash": (750_000, 3_750_000),
+    "gemini-3.8-flash": FLASH_STANDARD_PRICES,
     "gemini-4-hydrogen": (1_500_000, 7_500_000),
 }
+turn_priced_at: ContextVar[datetime | None] = ContextVar("paperloom_turn_priced_at", default=None)
 INPUT_TOKENS_PER_STEP = 4_096
 MAX_GRANT_MICROUSD = 2_000_000_000
 
 
-def prices_from_settings(settings: object) -> dict[str, tuple[int, int]]:
+def flash_prices_at(when: datetime | None = None) -> tuple[int, int]:
+    moment = when or turn_priced_at.get() or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    if moment < FLASH_PRICE_SWITCH:
+        return FLASH_INTRO_PRICES
+    return FLASH_STANDARD_PRICES
+
+
+def prices_from_settings(settings: object, *, at: datetime | None = None) -> dict[str, tuple[int, int]]:
     prices = dict(DEFAULT_TOKEN_PRICES)
+    prices["gemini-3.8-flash"] = flash_prices_at(at)
+    if settings is None:
+        return prices
     raw = str(getattr(settings, "gemini_price_json", "") or "").strip()
     if not is_configured_secret(raw):
         return prices
@@ -73,7 +93,7 @@ def token_cost_microusd(
     margin_pct: int,
     prices: dict[str, tuple[int, int]] | None = None,
 ) -> int:
-    table = prices or DEFAULT_TOKEN_PRICES
+    table = prices or prices_from_settings(None)
     resolved = resolve_gemini_model(model) if model else DEFAULT_MODEL
     pair = table.get(resolved) or table.get(model) or table.get(DEFAULT_MODEL) or (0, 0)
     return tokens_microusd(input_tokens, pair[0], margin_pct) + tokens_microusd(
@@ -149,9 +169,12 @@ async def platform_tools(services: object) -> tuple[bool, bool]:
 
 SMOKE_INPUT_TOKENS = 1024
 SMOKE_OUTPUT_TOKENS = 16
-# Worst-case suggestion call: capped prompt plus capped output and thinking.
-SUGGESTION_MAX_OUTPUT_TOKENS = 256
+# Gemini 3 counts thinking tokens inside max_output_tokens. A 256 cap truncated
+# the JSON reply. LOW thinking plus three short questions fits in 2048. The hold
+# still adds a separate thinking budget so settlement cannot exceed it.
+SUGGESTION_MAX_OUTPUT_TOKENS = 2048
 SUGGESTION_THINKING_TOKENS = 4096
+SUGGESTION_THINKING_LEVEL = "LOW"
 SUGGESTION_INPUT_TOKENS = 16384
 SUGGESTION_OUTPUT_TOKENS = SUGGESTION_MAX_OUTPUT_TOKENS + SUGGESTION_THINKING_TOKENS
 SUGGESTION_PROMPT_CHARS = 12000
@@ -321,6 +344,7 @@ def actual_turn_microusd(
     output_tokens: int,
     web_calls: int,
     x_calls: int,
+    prices: dict[str, tuple[int, int]] | None = None,
 ) -> int:
     settings = getattr(services, "settings")
     return token_cost_microusd(
@@ -328,7 +352,7 @@ def actual_turn_microusd(
         input_tokens,
         output_tokens,
         margin_pct=int(getattr(settings, "managed_margin_pct", 25)),
-        prices=prices_from_settings(settings),
+        prices=prices if prices is not None else prices_from_settings(settings, at=turn_priced_at.get()),
     ) + tool_cost_microusd(
         web_calls,
         x_calls,

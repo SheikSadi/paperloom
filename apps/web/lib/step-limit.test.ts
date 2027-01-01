@@ -31,6 +31,11 @@ test("legacy empty assistant rows with tool chips still count as a pause", () =>
   assert.equal(assistantDisplayText(message), STEP_LIMIT_PAUSE);
 });
 
+test("a partial answer that ends with the pause text still counts as a pause", () => {
+  const message = assistant(`Partial answer so far.\n\n${STEP_LIMIT_PAUSE}`, 2);
+  assert.equal(isStepLimitPause(message), true);
+});
+
 test("a finished answer is not a pause", () => {
   const message = assistant("Self-attention replaces recurrence [p. 1].", 1);
   assert.equal(isStepLimitPause(message), false);

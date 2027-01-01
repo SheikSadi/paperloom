@@ -1,3 +1,5 @@
+import { cleanQuestions } from "./questions";
+
 const followupInflight = new Map<string, Promise<string[]>>();
 
 export function followupContentKey(content: string): string {
@@ -19,12 +21,26 @@ export function followupAnswerIndex(messages: { role: string; content: string }[
   return messages.filter((message) => message.role === "assistant" && message.content.trim()).length;
 }
 
+const EMPTY_FOLLOWUPS = "empty";
+
+function cacheHasInvalidFragments(value: unknown): boolean {
+  if (!Array.isArray(value)) return true;
+  return value.some((item) => typeof item !== "string" || !cleanQuestions([item], 1).length);
+}
+
 export function readFollowupCache(key: string): string[] | null {
   if (typeof sessionStorage === "undefined") return null;
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return null;
-    return asQuestions(JSON.parse(raw) as unknown);
+    if (raw === EMPTY_FOLLOWUPS) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed) && parsed.length === 0) return [];
+    if (cacheHasInvalidFragments(parsed)) {
+      sessionStorage.removeItem(key);
+      return null;
+    }
+    return asQuestions(parsed);
   } catch {
     return null;
   }
@@ -33,7 +49,7 @@ export function readFollowupCache(key: string): string[] | null {
 export function writeFollowupCache(key: string, questions: string[]): void {
   if (typeof sessionStorage === "undefined") return;
   try {
-    sessionStorage.setItem(key, JSON.stringify(questions));
+    sessionStorage.setItem(key, questions.length ? JSON.stringify(questions) : EMPTY_FOLLOWUPS);
   } catch {
     /* Private mode can refuse session storage. */
   }
@@ -57,13 +73,5 @@ export function loadFollowupsOnce(key: string, fetcher: () => Promise<string[]>)
 }
 
 export function asQuestions(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const questions: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string") continue;
-    const text = item.trim();
-    if (!text) continue;
-    questions.push(text);
-  }
-  return questions;
+  return cleanQuestions(value, 3);
 }

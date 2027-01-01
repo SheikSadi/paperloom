@@ -8,7 +8,14 @@ from httpx import ASGITransport, AsyncClient
 from app.adapters.gcp import FirestoreStore
 from app.adapters.local import LocalDatabase, LocalStore
 from app.agent.memory import MEMORY_MAX_CHARS, fence_untrusted, memory_prompt_block, normalize_memory
-from app.billing.metering import estimate_suggestion_microusd, prices_from_settings, token_cost_microusd
+from app.billing.metering import (
+    SUGGESTION_MAX_OUTPUT_TOKENS,
+    SUGGESTION_OUTPUT_TOKENS,
+    SUGGESTION_THINKING_LEVEL,
+    estimate_suggestion_microusd,
+    prices_from_settings,
+    token_cost_microusd,
+)
 from app.agent.react import iter_react_events
 from app.agent.suggestions import parse_questions
 from app.agent.tools import dispatch_tool, tool_specs_for
@@ -81,12 +88,64 @@ def test_memory_prompt_is_fenced_untrusted_input() -> None:
 
 
 def test_parse_questions_reads_json_and_limits_count() -> None:
-    raw = '{"questions": ["What is the training objective?", "How is attention computed?", "Why drop recurrence?", "Extra"]}'
+    raw = '{"questions": ["What is the training objective?", "How is attention computed?", "Why drop recurrence?", "Extra question here?"]}'
     assert parse_questions(raw, limit=3) == [
         "What is the training objective?",
         "How is attention computed?",
         "Why drop recurrence?",
     ]
+
+
+def test_parse_questions_strips_fenced_json() -> None:
+    raw = """```json
+{"questions": ["Why does the Transformer need positional encodings?", "How is attention computed?"]}
+```"""
+    assert parse_questions(raw, limit=3) == [
+        "Why does the Transformer need positional encodings?",
+        "How is attention computed?",
+    ]
+
+
+def test_parse_questions_recovers_complete_items_from_truncated_json() -> None:
+    raw = """```json
+{"questions": ["Why does the Transformer need positional encodings?", "How does masked multi"""
+    assert parse_questions(raw, limit=3) == [
+        "Why does the Transformer need positional encodings?",
+    ]
+
+
+def test_parse_questions_drops_json_fragments_and_fences() -> None:
+    raw = """```json
+{"questions": ["How does masked multi"""
+    assert parse_questions(raw, limit=3) == []
+    assert parse_questions("```json\n{\"questions\": [", limit=3) == []
+    assert parse_questions('{"questions": ["short?", "This is not a question.", "Has a {brace} inside?"]}', limit=3) == []
+
+
+def test_clean_question_rejects_json_array_debris_but_keeps_cls() -> None:
+    from app.agent.memory import is_clean_question
+
+    assert is_clean_question('["What is the main contribution of this paper?"') is False
+    assert is_clean_question("What does [CLS] mean in this tokenizer?") is True
+
+
+def test_parse_questions_rejects_unescaped_inner_quotes() -> None:
+    raw = '{"questions": ["What does the "questions" field mean in this dataset?"]}'
+    assert parse_questions(raw, limit=3) == []
+
+
+def test_suggestion_hold_covers_the_raised_output_cap() -> None:
+    hold = estimate_suggestion_microusd("gemini-3.8-flash", margin_pct=25)
+    worst = token_cost_microusd(
+        "gemini-3.8-flash",
+        16384,
+        SUGGESTION_OUTPUT_TOKENS,
+        margin_pct=25,
+    )
+    assert SUGGESTION_MAX_OUTPUT_TOKENS == 2048
+    assert SUGGESTION_THINKING_LEVEL == "LOW"
+    assert SUGGESTION_OUTPUT_TOKENS >= SUGGESTION_MAX_OUTPUT_TOKENS
+    assert hold >= worst
 
 
 def test_memory_tool_is_offered_only_when_personalization_is_on() -> None:
@@ -441,8 +500,8 @@ async def test_managed_suggestions_call_vertex_under_the_cap(tmp_path, monkeypat
             )
             assert response.status_code == 200
             assert calls["vertex"] == 1
-            # The canned Gemini reply is not JSON questions, so parsing may yield a line or none.
-            assert isinstance(response.json()["questions"], list)
+            # The canned Gemini reply is not a clean question list.
+            assert response.json()["questions"] == []
             quota_docs = [path for path in backend.docs if path.startswith("users/user-a/quotas/")]
             if quota_docs:
                 assert int(backend.docs[quota_docs[0]].get("turns") or 0) == 0
@@ -540,7 +599,7 @@ async def test_suggestion_hold_covers_usage_above_the_old_estimate(tmp_path, mon
             location="global",
             model=model,
             client=_HeavySDK(),
-            max_output_tokens=256,
+            max_output_tokens=2048,
         )
         return ManagedGeminiClient(provider)
 
@@ -620,7 +679,7 @@ async def test_completed_suggestion_without_usage_is_charged(tmp_path, monkeypat
                 location="global",
                 model=model,
                 client=_SilentSDK(),
-                max_output_tokens=256,
+                max_output_tokens=2048,
             )
         )
 

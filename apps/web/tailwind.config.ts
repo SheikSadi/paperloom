@@ -6,7 +6,7 @@ const config: Config = {
     extend: {
       colors: {
         ink: "#1c1915",
-        muted: "#6d6458",
+        muted: "#5c554c",
         line: "#d9d0c0",
         sheet: "#f6f1e7",
         room: "#e7e1d4",

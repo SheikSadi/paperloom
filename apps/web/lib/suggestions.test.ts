@@ -8,8 +8,8 @@ import {
   writeFollowupCache,
 } from "./suggestions";
 
-test("asQuestions keeps non-empty strings", () => {
-  assert.deepEqual(asQuestions([" What is attention? ", "", 3, "Why drop recurrence?"]), [
+test("asQuestions keeps clean questions and drops JSON fragments", () => {
+  assert.deepEqual(asQuestions([" What is attention? ", "", 3, "Why drop recurrence?", "```json", '{"questions": ["How does masked multi']), [
     "What is attention?",
     "Why drop recurrence?",
   ]);
@@ -41,6 +41,9 @@ test("loadFollowupsOnce reuses one in-flight request and then the cache", async 
       setItem: (key: string, value: string) => {
         store.set(key, value);
       },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
     },
   });
   const key = followupCacheKey("t_cache", 1, "Self-attention replaces recurrence.");
@@ -59,6 +62,57 @@ test("loadFollowupsOnce reuses one in-flight request and then the cache", async 
   assert.equal(calls, 1);
 });
 
+test("a cached empty follow-up list is a hit and does not refetch", async () => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    },
+  });
+  const key = followupCacheKey("t_empty", 1, "Self-attention replaces recurrence.");
+  writeFollowupCache(key, []);
+  assert.equal(store.get(key), "empty");
+  let calls = 0;
+  const questions = await loadFollowupsOnce(key, async () => {
+    calls += 1;
+    return ["Which page supports that claim?"];
+  });
+  assert.deepEqual(questions, []);
+  assert.equal(calls, 0);
+});
+
+test("cached JSON fragments are dropped and fetched again", async () => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
+      },
+    },
+  });
+  const key = followupCacheKey("t_bad", 1, "Self-attention replaces recurrence.");
+  store.set(key, JSON.stringify(["```json", '{"questions": ["How does masked multi']));
+  let calls = 0;
+  const questions = await loadFollowupsOnce(key, async () => {
+    calls += 1;
+    return ["Which page supports that claim?"];
+  });
+  assert.deepEqual(questions, ["Which page supports that claim?"]);
+  assert.equal(calls, 1);
+});
+
 test("replacing a temporary assistant id does not start a second follow-up call", async () => {
   const store = new Map<string, string>();
   Object.defineProperty(globalThis, "sessionStorage", {
@@ -67,6 +121,9 @@ test("replacing a temporary assistant id does not start a second follow-up call"
       getItem: (key: string) => store.get(key) ?? null,
       setItem: (key: string, value: string) => {
         store.set(key, value);
+      },
+      removeItem: (key: string) => {
+        store.delete(key);
       },
     },
   });

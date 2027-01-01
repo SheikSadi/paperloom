@@ -113,7 +113,7 @@ async def test_chat_saves_pause_and_continue_resumes(tmp_path, monkeypatch: pyte
             stored = (await client.get(f"/api/threads/{thread_id}")).json()["messages"]
             assert [item["role"] for item in stored] == ["user", "assistant"]
             assert stored[1]["content"] == STEP_LIMIT_PAUSE
-            assert len(stored[1]["tool_trace"]) == MAX_STEPS
+            assert len(stored[1]["tool_trace"]) == MAX_STEPS - 1
             assert all(item["status"] == "done" for item in stored[1]["tool_trace"])
             assert all("thought_signature" not in item for item in stored[1]["tool_trace"])
 

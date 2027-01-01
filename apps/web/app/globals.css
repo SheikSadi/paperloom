@@ -7,7 +7,7 @@
   --room: #e7e1d4;
   --sheet: #f6f1e7;
   --ink: #1c1915;
-  --muted: #6d6458;
+  --muted: #5c554c;
   --line: #d9d0c0;
   --pine: #1d5c4d;
   --clay: #a33b24;
@@ -51,6 +51,10 @@ textarea {
   letter-spacing: 0.01em;
   line-height: 1.5;
   vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.cite-keep {
   white-space: nowrap;
 }
 
@@ -177,6 +181,7 @@ textarea {
 }
 
 .answer pre {
+  max-width: 100%;
   padding: 0.7rem 0.8rem;
   overflow-x: auto;
   background: #efe8da;
@@ -185,9 +190,13 @@ textarea {
 }
 
 .answer pre code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
   background: none;
   padding: 0;
   font-size: 0.8rem;
+  white-space: pre;
 }
 
 .answer .answer-table {

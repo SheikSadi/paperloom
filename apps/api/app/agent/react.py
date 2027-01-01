@@ -26,6 +26,14 @@ STEP_LIMIT_PAUSE = (
 CONTINUE_MESSAGE = "Continue"
 _CITATION = re.compile(r"\[p\.\s*(\d+)\]", re.IGNORECASE)
 _SIGNATURE_KEY = "__b64__"
+STEP_LIMIT_NOTICE = STEP_LIMIT_PAUSE
+TRUNCATED_NOTICE = "This answer was cut off because it reached the length limit for this turn."
+FINAL_STEP_INSTRUCTION = (
+    "This is the last step of this turn. Do not call tools. "
+    "Answer now from the paper text already in this conversation. "
+    "Cite paper pages inline as [p. N]."
+)
+_TRUNCATED_REASONS = {"MAX_TOKENS", "LENGTH", "MAX_OUTPUT_TOKENS"}
 
 SYSTEM_PROMPT = """You are PaperLoom, a research reading assistant sitting beside one paper.
 Answer from the paper first. Use get_paper_pages and search_paper before you claim what the paper says.
@@ -54,10 +62,112 @@ def _messages_for_client(messages: list[dict[str, Any]], provider: str) -> list[
     return cleaned
 
 
-def extract_citations(text: str) -> list[int]:
+def estimate_tokens(text: str) -> int:
+    """Upper bound on tokens: a token covers at least one UTF-8 byte."""
+
+    return len(text.encode("utf-8"))
+
+
+def tool_declaration_tokens(tools: list[dict[str, Any]] | None) -> int:
+    if not tools:
+        return 0
+    return estimate_tokens(json.dumps(tools, ensure_ascii=False, separators=(",", ":")))
+
+
+def _messages_tokens(messages: list[dict[str, Any]]) -> int:
+    total = 0
+    for message in messages:
+        total += estimate_tokens(str(message.get("content") or ""))
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            total += estimate_tokens(str(function.get("name") or ""))
+            total += estimate_tokens(str(function.get("arguments") or ""))
+    return total
+
+
+def _finish_reason(chunk: Any) -> str:
+    choices = getattr(chunk, "choices", None) or []
+    if not choices:
+        return ""
+    reason = getattr(choices[0], "finish_reason", None)
+    if reason is None:
+        return ""
+    name = getattr(reason, "name", None) or getattr(reason, "value", None) or reason
+    return str(name).rsplit(".", 1)[-1].strip().upper()
+
+
+async def _preload_pages(
+    store: Store,
+    paper: PaperRecord,
+    query: str,
+    messages: list[dict[str, Any]],
+    input_token_budget: int,
+    tools: list[dict[str, Any]] | None = None,
+) -> None:
+    """Load search hits, or the first pages, without exceeding the reserved input tokens."""
+
+    heading = "Paper pages already loaded for this question:\n\n"
+    reserved = (
+        _messages_tokens(messages)
+        + estimate_tokens(FINAL_STEP_INSTRUCTION)
+        + tool_declaration_tokens(tools)
+        + estimate_tokens(heading)
+    )
+    remaining = max(0, int(input_token_budget) - reserved)
     pages: list[int] = []
+    hits = await store.search_chunks(paper.id, query, top_k=5)
+    for hit in hits:
+        page = int(getattr(hit, "page", 0) or 0)
+        if page > 0 and page not in pages:
+            pages.append(page)
+    if not pages:
+        pages = list(range(1, min(max(1, int(paper.page_count or 1)), 3) + 1))
+    blocks: list[str] = []
+    for page_no in pages:
+        if remaining <= 0:
+            break
+        fetched = await store.get_pages(paper.id, page_no, page_no)
+        if not fetched:
+            continue
+        markdown = (fetched[0].markdown or "").strip()
+        plain = (fetched[0].text or "").strip()
+        body = markdown if estimate_tokens(markdown) >= estimate_tokens(plain) else plain
+        if not body:
+            continue
+        header = f"[p. {page_no}]\n"
+        separator = "\n\n" if blocks else ""
+        room = remaining - estimate_tokens(separator) - estimate_tokens(header)
+        if room <= 0:
+            break
+        clipped = body
+        while clipped and estimate_tokens(clipped) > room:
+            clipped = clipped[:-1]
+        clipped = clipped.rstrip()
+        if not clipped:
+            break
+        block = header + clipped
+        blocks.append(block)
+        remaining -= estimate_tokens(separator + block)
+    if not blocks:
+        messages.append(
+            {
+                "role": "user",
+                "content": "No paper text is available for this question. Do not cite pages.",
+            }
+        )
+        return
+    messages.append({"role": "user", "content": heading + "\n\n".join(blocks)})
+
+
+def extract_citations(text: str, page_count: int | None = None) -> list[int]:
+    pages: list[int] = []
+    limit = None if page_count is None else max(0, int(page_count))
     for match in _CITATION.finditer(text):
         page = int(match.group(1))
+        if page < 1:
+            continue
+        if limit is not None and page > limit:
+            continue
         if page not in pages:
             pages.append(page)
     return pages
@@ -114,7 +224,7 @@ def is_step_limit_pause(message: MessageRecord) -> bool:
     if message.role != "assistant":
         return False
     text = message.content.strip()
-    if text == STEP_LIMIT_PAUSE:
+    if STEP_LIMIT_PAUSE in text:
         return True
     return not text and bool(message.tool_trace)
 
@@ -233,6 +343,8 @@ async def iter_react_events(
     x_token: str | None,
     memory_markdown: str | None = None,
     memory_enabled: bool = False,
+    max_steps: int | None = None,
+    input_token_budget: int | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     if provider.strip().lower() == "gemini" and client is None:
         yield "error", {"message": GeminiManagedProvider().refuse_message()}
@@ -250,6 +362,10 @@ async def iter_react_events(
     ]
     messages.extend(history_messages(history))
     messages.append({"role": "user", "content": user_message})
+    step_limit = MAX_STEPS if max_steps is None else max(1, int(max_steps))
+    if step_limit == 1:
+        budget = 24_576 if input_token_budget is None else max(1, int(input_token_budget))
+        await _preload_pages(store, paper, user_message, messages, budget, tools)
 
     assistant_parts: list[str] = []
     input_tokens = 0
@@ -267,16 +383,22 @@ async def iter_react_events(
         reported_out = output_tokens
         return {"input_tokens": delta_in, "output_tokens": delta_out}
 
-    finished = False
-    for step in range(MAX_STEPS):
+    hit_step_limit = False
+    truncated = False
+    for step in range(step_limit):
         text_parts: list[str] = []
         thought_parts: list[dict[str, Any]] = []
         tool_acc: dict[int, dict[str, Any]] = {}
+        final_step = step == step_limit - 1
+        step_messages = list(messages)
+        if final_step:
+            step_messages.append({"role": "user", "content": FINAL_STEP_INSTRUCTION})
         try:
             stream = await client.chat.completions.create(
                 model=model,
-                messages=_messages_for_client(messages, provider),
+                messages=_messages_for_client(step_messages, provider),
                 tools=tools,
+                tool_choice="none" if final_step else "auto",
                 stream=True,
                 temperature=0.2,
             )
@@ -290,6 +412,8 @@ async def iter_react_events(
                 choices = getattr(chunk, "choices", None) or []
                 if not choices:
                     continue
+                if _finish_reason(chunk) in _TRUNCATED_REASONS:
+                    truncated = True
                 delta = choices[0].delta
                 content = getattr(delta, "content", None)
                 if content:
@@ -335,8 +459,11 @@ async def iter_react_events(
             yield "token", {"text": text}
 
         ordered = [tool_acc[index] for index in sorted(tool_acc)]
+        if final_step:
+            if ordered or not "".join(text_parts).strip():
+                hit_step_limit = True
+            break
         if not ordered:
-            finished = True
             break
 
         message_calls = []
@@ -402,13 +529,17 @@ async def iter_react_events(
                     "content": json.dumps(result)[:12000],
                 }
             )
-
-    if not finished:
-        assistant_parts.append(STEP_LIMIT_PAUSE)
-        yield "token", {"text": STEP_LIMIT_PAUSE}
-
     text = "".join(assistant_parts)
+    notices: list[str] = []
+    if hit_step_limit:
+        notices.append(STEP_LIMIT_NOTICE)
+    if truncated:
+        notices.append(TRUNCATED_NOTICE)
+    if notices:
+        notice = ("\n\n" if text.strip() else "") + "\n\n".join(notices)
+        text = f"{text}{notice}" if text.strip() else notice.strip()
+        yield "token", {"text": notice}
     pending = _unreported_usage()
     if pending:
         yield "usage", pending
-    yield "citations", {"pages": extract_citations(text)}
+    yield "citations", {"pages": extract_citations(text, paper.page_count)}

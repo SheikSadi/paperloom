@@ -82,7 +82,7 @@ export function BillingPanel({ settings }: { settings: SettingsView | null }) {
   }
 
   return (
-    <section id="billing" className="scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
+    <section id="billing" className="min-w-0 scroll-mt-6 rounded-2xl border border-line bg-sheet p-6 shadow-sheet">
       <p className="text-xs font-semibold uppercase tracking-[0.18em] text-pine">Billing & usage</p>
       <h2 className="mt-2 font-display text-3xl tracking-tight">
         {!hydrated ? "Loading billing…" : local ? "This desk is self-hosted." : "Credits and plan"}
@@ -296,28 +296,30 @@ function UsageTable({ rows }: { rows: BillingSummary["usage_events"] }) {
     <div>
       <h3 className="font-display text-xl">Recent usage</h3>
       {rows.length ? (
-        <table className="mt-3 w-full text-left text-sm">
-          <thead className="text-xs uppercase tracking-[0.12em] text-muted">
-            <tr>
-              <th className="py-2 font-medium">When</th>
-              <th className="py-2 font-medium">Model</th>
-              <th className="py-2 font-medium">Tokens</th>
-              <th className="py-2 font-medium">Cost</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.id} className="border-t border-line/80">
-                <td className="py-2 pr-2">{shortTime(row.created_at)}</td>
-                <td className="py-2 pr-2">{row.model || row.kind}</td>
-                <td className="py-2 pr-2">
-                  {row.input_tokens}/{row.output_tokens}
-                </td>
-                <td className="py-2">{usd(row.cost_usd)}</td>
+        <div className="mt-3 max-w-full overflow-x-auto">
+          <table className="w-max min-w-full text-left text-sm">
+            <thead className="text-xs uppercase tracking-[0.12em] text-muted">
+              <tr>
+                <th className="py-2 pr-3 font-medium">When</th>
+                <th className="py-2 pr-3 font-medium">Model</th>
+                <th className="py-2 pr-3 font-medium">Tokens</th>
+                <th className="py-2 font-medium">Cost</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.id} className="border-t border-line/80">
+                  <td className="whitespace-nowrap py-2 pr-3">{shortTime(row.created_at)}</td>
+                  <td className="whitespace-nowrap py-2 pr-3">{row.model || row.kind}</td>
+                  <td className="whitespace-nowrap py-2 pr-3">
+                    {row.input_tokens}/{row.output_tokens}
+                  </td>
+                  <td className="whitespace-nowrap py-2">{usd(row.cost_usd)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <p className="mt-3 text-sm text-muted">No usage yet.</p>
       )}
@@ -363,5 +365,14 @@ function usd(amount: string): string {
 
 function shortTime(value: string | null): string {
   if (!value) return "—";
-  return value.replace("T", " ").replace("+00:00", " UTC");
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value.replace("T", " ").replace("+00:00", " UTC");
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }).format(date);
 }

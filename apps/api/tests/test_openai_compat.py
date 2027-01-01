@@ -154,6 +154,26 @@ async def test_openai_sdk_wrapper_streams_and_retries_without_tools() -> None:
 
 
 @pytest.mark.asyncio
+async def test_openai_final_step_keeps_tools_and_sets_tool_choice_none() -> None:
+    inner = _InnerClient(_InnerCompletions(fail_tools=False))
+    client = OpenAICompatClient(inner)
+    tools = [{"type": "function", "function": {"name": "search_paper"}}]
+    stream = await client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "Answer now."}],
+        tools=tools,
+        tool_choice="none",
+        stream=True,
+    )
+    async for _chunk in stream:
+        pass
+    sent = inner.chat.completions.calls[0]
+    assert sent["tools"] == tools
+    assert sent["tool_choice"] == "none"
+    await client.close()
+
+
+@pytest.mark.asyncio
 async def test_openai_sdk_wrapper_keeps_tool_calls_when_supported() -> None:
     inner = _InnerClient(_InnerCompletions(fail_tools=False))
     client = OpenAICompatClient(inner)

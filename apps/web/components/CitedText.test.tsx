@@ -6,9 +6,16 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { CitedText } from "./CitedText";
 
-function htmlFor(text: string): string {
-  return renderToStaticMarkup(<CitedText text={text} onJump={() => undefined} />);
+function htmlFor(text: string, pageCount?: number): string {
+  return renderToStaticMarkup(<CitedText text={text} onJump={() => undefined} pageCount={pageCount} />);
 }
+
+test("out-of-range citations render as plain text", () => {
+  const html = htmlFor("See [p. 2] and [p. 9].", 3);
+  assert.match(html, /Jump to page 2/);
+  assert.equal(html.includes("Jump to page 9"), false);
+  assert.match(html, /\[p\. 9\]/);
+});
 
 test("renders markdown headings, bold, lists, and code blocks", () => {
   const html = htmlFor(
@@ -39,6 +46,7 @@ test("renders inline and display LaTeX with KaTeX", () => {
 test("turns single, list, and range citations into chips", () => {
   const html = htmlFor("See [p. 5], (p. 2), [pp. 3-4], [pp. 3–4], [p. 1, p. 2], and [pp. 1, 3, 5].");
   assert.match(html, /<button[^>]*class="cite"[^>]*>p\. 5<\/button>/);
+  assert.match(html, /cite-keep/);
   assert.match(html, />p\. 2</);
   assert.match(html, />pp\. 3–4</);
   assert.match(html, />p\. 1</);

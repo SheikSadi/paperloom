@@ -20,6 +20,17 @@ test("parses single, list, and range citations", () => {
   ]);
 });
 
+test("out-of-range citations stay plain text", () => {
+  assert.equal(parseCitation("[p. 9]", 3), null);
+  assert.equal(parseCitation("[p. 0]", 3), null);
+  assert.deepEqual(parseCitation("[p. 2]", 3), [{ label: "p. 2", page: 2 }]);
+  const split = splitCitations("See [p. 2] and [p. 9].", 3);
+  assert.deepEqual(
+    split.map((segment) => (segment.type === "cite" ? segment.label : segment.value)),
+    ["See ", "p. 2", " and [p. 9]."],
+  );
+});
+
 test("leaves ordinary brackets and incomplete citations alone", () => {
   assert.equal(parseCitation("[see 5]"), null);
   assert.equal(parseCitation("(2020)"), null);

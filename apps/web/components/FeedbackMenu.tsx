@@ -83,7 +83,7 @@ export function FeedbackMenu() {
   return (
     <details ref={detailsRef} className="relative">
       <summary
-        className="inline-flex min-h-11 min-w-11 cursor-pointer list-none items-center justify-center rounded-full px-2 text-sm text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine [&::-webkit-details-marker]:hidden"
+        className="inline-flex min-h-11 cursor-pointer list-none items-center justify-center rounded-full px-1.5 text-xs text-muted hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-pine sm:px-2 sm:text-sm [&::-webkit-details-marker]:hidden"
         aria-controls={panelId}
       >
         Feedback

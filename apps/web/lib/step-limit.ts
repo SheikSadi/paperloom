@@ -10,7 +10,7 @@ export const CONTINUE_MESSAGE = "Continue";
 export function isStepLimitPause(message: ChatMessage): boolean {
   if (message.role !== "assistant") return false;
   const text = message.content.trim();
-  if (text === STEP_LIMIT_PAUSE) return true;
+  if (text.includes(STEP_LIMIT_PAUSE)) return true;
   return !text && message.tool_trace.length > 0;
 }
 
